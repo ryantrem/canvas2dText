@@ -1,5 +1,6 @@
 import putImageGlyphRenderer from './putImageDataGlyphRenderer.js';
 import drawImageGlyphRenderer from './drawImageGlyphRenderer.js';
+import atlasDrawImageGlyphRenderer from './atlasDrawImageGlyphRenderer.js';
 import openTypeGlyphRenderer from './openTypeGlyphRenderer.js';
 import parallelGridRenderer from './parallelGridRenderer.js';
 import webglGridRenderer from './webglGridRenderer.js';
@@ -28,6 +29,15 @@ function renderGridWithDrawImage(ctx) {
     for (let i = 0; i < 30; i++) {
         for (let j = 0; j < 28; j++) {
             drawImageGlyphRenderer.render(ctx, `${char}: ${i}_${j}`, i * 80, j * 20);
+        }
+    }
+}
+
+function renderGridWithAtlasDrawImage(ctx) {
+    const char = getRandomCharacter();
+    for (let i = 0; i < 30; i++) {
+        for (let j = 0; j < 28; j++) {
+            atlasDrawImageGlyphRenderer.render(ctx, `${char}: ${i}_${j}`, i * 80, j * 20);
         }
     }
 }
@@ -112,6 +122,8 @@ async function renderTests(iterations) {
     // Initialize with desired font and color
     putImageGlyphRenderer.init(ctx, "OpenSans 20px monospace", "black");
     drawImageGlyphRenderer.init(ctx, "OpenSans 20px monospace", "black");
+    // Await the atlas bitmap so render() actually draws (avoids measuring empty work)
+    await atlasDrawImageGlyphRenderer.init("OpenSans 20px monospace", "black");
     await openTypeGlyphRenderer.init(ctx, './OpenSans-Regular.ttf', 10, "black");
     parallelGridRenderer.init();
     webglGridRenderer.init(canvas);
@@ -128,6 +140,9 @@ async function renderTests(iterations) {
             break;
         case "drawImage":
             renderFunction = renderGridWithDrawImage;
+            break;
+        case "atlasDrawImage":
+            renderFunction = renderGridWithAtlasDrawImage;
             break;
         case "openType":
             renderFunction = renderGridWithOpenType;
