@@ -12,8 +12,11 @@ let glyphHeight = 16;
 // - Creates ONE atlas canvas with all glyphs instead of individual bitmaps
 // - Converts to ImageBitmap for GPU-optimized rendering (much faster)
 // - Stores only X offsets instead of separate OffscreenCanvas/bitmap objects
+// Returns a Promise that resolves once the atlas bitmap is ready. Callers MUST
+// await this before rendering, otherwise render() will draw nothing (race).
 function init(font = "16px monospace", color = "black") {
     glyphXMap = {};
+    atlasBitmap = null;
 
     const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,!? _:";
     // Use OffscreenCanvas for faster off-screen rendering
@@ -31,9 +34,10 @@ function init(font = "16px monospace", color = "black") {
         atlasCtx.fillText(char, i * glyphWidth, glyphHeight - 4);
     });
 
-    // Convert to ImageBitmap for GPU-optimized rendering
-    // ImageBitmap is significantly faster for repeated drawImage calls
-    createImageBitmap(atlasCanvas).then(bitmap => {
+    // Convert to ImageBitmap for GPU-optimized rendering.
+    // ImageBitmap is significantly faster for repeated drawImage calls.
+    // Return the promise so callers can await readiness before measuring.
+    return createImageBitmap(atlasCanvas).then(bitmap => {
         atlasBitmap = bitmap;
     });
 }
