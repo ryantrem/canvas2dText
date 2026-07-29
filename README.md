@@ -14,7 +14,8 @@ The UI enables selecting different glyph rendering methods:
 - using `drawImage` - precache glyphs as `BitmapImage` and draw them on the canvas using `drawImage` API
 - using `opentype.js` library (hacked version) - precache glyphs drawing path and use opentype to draw on canvas
 - using `parallel workers` - multiple Web Worker that use `fillText` to draw parts of the grid in parallel
-- using `webgl` - draw text on offscreen `webgl` context and `drawImage` to target canvas
+- using `webgl` - draw text on offscreen `webgl` context using [gl-text](https://github.com/gl-vis/gl-text) lib and `drawImage` to target canvas
+- using `babylon.js` - draw the text with the [MSDF text renderer](https://doc.babylonjs.com/addons/msdfText/) addon (one instanced draw call for the whole grid) on an offscreen scene and `drawImage` to target canvas
 
 Try the POC here:
 

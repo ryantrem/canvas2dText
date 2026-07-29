@@ -4,6 +4,7 @@ import atlasDrawImageGlyphRenderer from './atlasDrawImageGlyphRenderer.js';
 import openTypeGlyphRenderer from './openTypeGlyphRenderer.js';
 import parallelGridRenderer from './parallelGridRenderer.js';
 import webglGridRenderer from './webglGridRenderer.js';
+import babylonGridRenderer from './babylonGridRenderer.js';
 
 // Add your JavaScript code here
 console.log("JavaScript file is linked successfully.");
@@ -59,6 +60,11 @@ async function renderGridInParallel(ctx) {
 async function renderGridWithWebGL(ctx) {
     const char = getRandomCharacter();
     webglGridRenderer.renderGrid(char);
+}
+
+async function renderGridWithBabylon(ctx) {
+    const char = getRandomCharacter();
+    babylonGridRenderer.renderGrid(char);
 }
 
 function renderGridWithFillText(ctx) {
@@ -153,8 +159,21 @@ async function renderTests(iterations) {
         case "webgl":
             renderFunction = renderGridWithWebGL;
             break;
+        case "babylon":
+            renderFunction = renderGridWithBabylon;
+            break;
         default:
             throw new Error("Invalid test selected");
+    }
+
+    // babylon.js is loaded from a CDN on demand so it is only initialized when selected
+    if (selectedTest === "babylon") {
+        updateAverageTimesText("Loading babylon.js", "Loading babylon.js");
+        await babylonGridRenderer.init(canvas, "OpenSans 20px monospace", "black");
+        if (signal.aborted) {
+            updateAverageTimesText("Aborted", "Aborted");
+            return;
+        }
     }
 
     // warmup iterations
