@@ -6,6 +6,12 @@
     <title>Canvas 2D Text</title>
     <link rel="icon" href="data:;base64,iVBORw0KGgo=">
     <style>
+        @font-face {
+            font-family: OpenSans;
+            src: url("./OpenSans-Regular.ttf") format("truetype");
+            font-style: normal;
+            font-weight: 400;
+        }
         body {
             font-family: Arial, sans-serif;
         }
@@ -91,6 +97,10 @@
             <label>
                 <input type="radio" name="renderer" value="babylon">
                 babylon.js renderer
+            </label>
+            <label>
+                <input type="radio" name="renderer" value="babylonLite">
+                Babylon Lite Slug renderer
             </label>
         </div>
 

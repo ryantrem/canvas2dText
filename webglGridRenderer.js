@@ -2,31 +2,24 @@ import Text from "https://esm.sh/gl-text";
 
 
 let glText;
-let offScreen;
-let offScreenCtx;
-let targetCanvas;
-let targetCtx; 
+let gl;
+const FONT = '10px OpenSans, monospace';
 
 function init(canvas) {
-    targetCanvas = canvas;
-    targetCtx = targetCanvas.getContext('2d');
-    offScreen = new OffscreenCanvas(targetCanvas.width, targetCanvas.height);
-
-    offScreenCtx = offScreen.getContext('webgl');
-    glText = new Text(offScreenCtx);
+    gl = canvas.getContext('webgl');
+    glText = new Text(gl);
 
     // prepare atlas of glyphs
     const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,!? _:"; // Supported chars
     glText.update({ 
         text: chars, 
-        font: '12px Helvetica, sans-serif',
+        font: FONT,
         kerning: false
     });
 }
 
 function renderGrid(char) {
-    // clear offscreen canvas
-    clearCanvas(offScreenCtx);
+    clearCanvas(gl);
 
     const positions = [];
     const cells = [];
@@ -44,13 +37,11 @@ function renderGrid(char) {
     glText.update({
         position: positions,
         text: cells,
-        font: '12px Helvetica, sans-serif',
+        font: FONT,
         kerning: false,
     });
 
     glText.render();
-
-    targetCtx.drawImage(offScreen, 0, 0);
 }
 
 function clearCanvas(gl) {

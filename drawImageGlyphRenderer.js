@@ -1,9 +1,11 @@
 let glyphMap = {}; // Holds pre-rendered glyphs
 let glyphWidth = 10; // Width of each glyph (assuming fixed width)
 let glyphHeight = 16; // Height of each glyph
+let targetCtx;
 
 // Initialize glyph renderer
-function init(font = "16px monospace", color = "black") {
+function init(canvas, font = "10px OpenSans, monospace", color = "black") {
+    targetCtx = canvas.getContext("2d");
     const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,!? _:"; // Supported chars
     const offscreen = document.createElement("canvas");
     const glyphCount = chars.length;
@@ -27,11 +29,11 @@ function init(font = "16px monospace", color = "black") {
 }
 
 // Render text using drawImage
-function render(ctx, text, x, y) {
+function render(text, x, y) {
     for (let i = 0; i < text.length; i++) {
         const char = text[i];
         if (glyphMap[char]) {
-            ctx.drawImage(glyphMap[char], x + i * glyphWidth, y);
+            targetCtx.drawImage(glyphMap[char], x + i * glyphWidth, y);
         }
     }
 }

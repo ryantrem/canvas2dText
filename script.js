@@ -5,6 +5,11 @@ import openTypeGlyphRenderer from './openTypeGlyphRenderer.js';
 import parallelGridRenderer from './parallelGridRenderer.js';
 import webglGridRenderer from './webglGridRenderer.js';
 import babylonGridRenderer from './babylonGridRenderer.js';
+import babylonLiteGridRenderer from './babylonLiteGridRenderer.js';
+
+const FILL_TEXT_FONT = "10px OpenSans, monospace";
+const targetCanvases = new Map();
+let fillTextCtx;
 
 // Add your JavaScript code here
 console.log("JavaScript file is linked successfully.");
@@ -16,64 +21,95 @@ function getRandomCharacter() {
 }
 
 // Render text
-function renderGridWithPutImage(ctx) {
+function getTargetCanvas(rendererName) {
+    const contextType = rendererName === "babylonLite"
+        ? "webgpu"
+        : rendererName === "webgl" ? "webgl" : "2d";
+    let canvas = targetCanvases.get(contextType);
+    const currentCanvas = document.getElementById("myCanvas");
+    if (!canvas) {
+        canvas = targetCanvases.size === 0 ? currentCanvas : currentCanvas.cloneNode(false);
+        targetCanvases.set(contextType, canvas);
+    }
+    if (canvas !== currentCanvas) {
+        currentCanvas.replaceWith(canvas);
+    }
+    return canvas;
+}
+
+function renderGridWithPutImage() {
     const char = getRandomCharacter();
     for (let i = 0; i < 30; i++) {
         for (let j = 0; j < 28; j++) {
-            putImageGlyphRenderer.render(ctx, `${char}: ${i}_${j}`, i * 80, j * 20);
+            putImageGlyphRenderer.render(`${char}: ${i}_${j}`, i * 80, j * 20);
         }
     }
 }
 
-function renderGridWithDrawImage(ctx) {
+function renderGridWithDrawImage() {
     const char = getRandomCharacter();
     for (let i = 0; i < 30; i++) {
         for (let j = 0; j < 28; j++) {
-            drawImageGlyphRenderer.render(ctx, `${char}: ${i}_${j}`, i * 80, j * 20);
+            drawImageGlyphRenderer.render(`${char}: ${i}_${j}`, i * 80, j * 20);
         }
     }
 }
 
-function renderGridWithAtlasDrawImage(ctx) {
+function renderGridWithAtlasDrawImage() {
     const char = getRandomCharacter();
     for (let i = 0; i < 30; i++) {
         for (let j = 0; j < 28; j++) {
-            atlasDrawImageGlyphRenderer.render(ctx, `${char}: ${i}_${j}`, i * 80, j * 20);
+            atlasDrawImageGlyphRenderer.render(`${char}: ${i}_${j}`, i * 80, j * 20);
         }
     }
 }
 
-function renderGridWithOpenType(ctx) {
+function renderGridWithOpenType() {
     const char = getRandomCharacter();
     for (let i = 0; i < 30; i++) {
         for (let j = 0; j < 28; j++) {
-            openTypeGlyphRenderer.render(ctx, `${char}: ${i}_${j}`, i * 80, j * 20);
+            openTypeGlyphRenderer.render(`${char}: ${i}_${j}`, i * 80, j * 20);
         }
     }
 }
 
-async function renderGridInParallel(ctx) {
+async function renderGridInParallel() {
     const char = getRandomCharacter();
-    await parallelGridRenderer.renderGrid(ctx, char);
+    await parallelGridRenderer.renderGrid(char);
 }
 
-async function renderGridWithWebGL(ctx) {
+async function renderGridWithWebGL() {
     const char = getRandomCharacter();
     webglGridRenderer.renderGrid(char);
 }
 
-async function renderGridWithBabylon(ctx) {
+async function renderGridWithBabylon() {
     const char = getRandomCharacter();
     babylonGridRenderer.renderGrid(char);
 }
 
-function renderGridWithFillText(ctx) {
-    ctx.font = "OpenSans 20px monospace";
-    ctx.fillStyle = "black";
+async function renderGridWithBabylonLite() {
+    const char = getRandomCharacter();
+    babylonLiteGridRenderer.renderGrid(char);
+}
+
+function initFillTextRenderer(canvas) {
+    fillTextCtx = canvas.getContext("2d");
+    fillTextCtx.font = FILL_TEXT_FONT;
+    fillTextCtx.fillStyle = "black";
+}
+
+function clearFillTextRenderer() {
+    clearCanvas(fillTextCtx.canvas);
+}
+
+function renderGridWithFillText() {
+    fillTextCtx.font = FILL_TEXT_FONT;
+    fillTextCtx.fillStyle = "black";
     const char = getRandomCharacter();
     for (let i = 0; i < 30; i++) {
         for (let j = 0; j < 28; j++) {
-            ctx.fillText(`${char}: ${i}_${j}`, i * 80, j * 20 + 12);
+            fillTextCtx.fillText(`${char}: ${i}_${j}`, i * 80, j * 20 + 12);
         }
     }
 }
@@ -82,11 +118,15 @@ function yieldToNextFrame() {
     return new Promise((resolve) => requestAnimationFrame(resolve));
 }
 
-async function measureRenderTime(ctx, renderFunction) {
+function clearCanvas(canvas) {
+    canvas.width = canvas.width;
+}
+
+async function measureRenderTime(clearFunction, renderFunction) {
     await yieldToNextFrame();
-    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    clearFunction();
     const startRender = performance.now();
-    await renderFunction(ctx);
+    await renderFunction();
     const endRender = performance.now();
 
     await yieldToNextFrame();
@@ -120,25 +160,25 @@ async function renderTests(iterations) {
     abortController = new AbortController();
     const signal = abortController.signal;
 
-    const canvas = document.getElementById("myCanvas");
-    const ctx = canvas.getContext("2d");
+    const selectedTest = document.querySelector('input[name="renderer"]:checked').value;
+    const canvas = getTargetCanvas(selectedTest);
     const fillTextCanvas = document.getElementById("fillTextCanvas");
-    const fillTextCtx = fillTextCanvas.getContext("2d");
 
-    // Initialize with desired font and color
-    putImageGlyphRenderer.init(ctx, "OpenSans 20px monospace", "black");
-    drawImageGlyphRenderer.init(ctx, "OpenSans 20px monospace", "black");
-    // Await the atlas bitmap so render() actually draws (avoids measuring empty work)
-    await atlasDrawImageGlyphRenderer.init("OpenSans 20px monospace", "black");
-    await openTypeGlyphRenderer.init(ctx, './OpenSans-Regular.ttf', 10, "black");
-    parallelGridRenderer.init();
-    webglGridRenderer.init(canvas);
+    await document.fonts.load(FILL_TEXT_FONT);
+    initFillTextRenderer(fillTextCanvas);
+
+    if (selectedTest !== "babylonLite" && selectedTest !== "webgl") {
+        putImageGlyphRenderer.init(canvas, FILL_TEXT_FONT, "black");
+        drawImageGlyphRenderer.init(canvas, FILL_TEXT_FONT, "black");
+        await atlasDrawImageGlyphRenderer.init(canvas, FILL_TEXT_FONT, "black");
+        await openTypeGlyphRenderer.init(canvas, './OpenSans-Regular.ttf', 10, "black");
+        parallelGridRenderer.init(canvas);
+    }
 
     let glyphRenderTimes = [];
     let fillTextRenderTimes = [];
 
     // select render test function based on the selected radio button
-    const selectedTest = document.querySelector('input[name="renderer"]:checked').value;
     let renderFunction = undefined;
     switch(selectedTest) {
         case "putImage":
@@ -162,19 +202,31 @@ async function renderTests(iterations) {
         case "babylon":
             renderFunction = renderGridWithBabylon;
             break;
+        case "babylonLite":
+            renderFunction = renderGridWithBabylonLite;
+            break;
         default:
             throw new Error("Invalid test selected");
     }
 
-    // babylon.js is loaded from a CDN on demand so it is only initialized when selected
-    if (selectedTest === "babylon") {
+    if (selectedTest === "webgl") {
+        webglGridRenderer.init(canvas);
+    } else if (selectedTest === "babylon") {
         updateAverageTimesText("Loading babylon.js", "Loading babylon.js");
-        await babylonGridRenderer.init(canvas, "OpenSans 20px monospace", "black");
-        if (signal.aborted) {
-            updateAverageTimesText("Aborted", "Aborted");
-            return;
-        }
+        await babylonGridRenderer.init(canvas, FILL_TEXT_FONT, "black");
+    } else if (selectedTest === "babylonLite") {
+        updateAverageTimesText("Loading Babylon Lite", "Loading Babylon Lite");
+        await babylonLiteGridRenderer.init(canvas, "./OpenSans-Regular.ttf", 10, "black");
     }
+
+    if (signal.aborted) {
+        updateAverageTimesText("Aborted", "Aborted");
+        return;
+    }
+
+    const clearFunction = selectedTest === "babylonLite" || selectedTest === "webgl"
+        ? () => {}
+        : () => clearCanvas(canvas);
 
     // warmup iterations
     updateAverageTimesText("Warmup", "Warmup");
@@ -183,8 +235,8 @@ async function renderTests(iterations) {
             updateAverageTimesText("Aborted", "Aborted");
             return;
         }
-        await measureRenderTime(ctx, renderFunction);
-        await measureRenderTime(fillTextCtx, renderGridWithFillText);
+        await measureRenderTime(clearFunction, renderFunction);
+        await measureRenderTime(clearFillTextRenderer, renderGridWithFillText);
     }
 
     // run tests
@@ -193,7 +245,7 @@ async function renderTests(iterations) {
             updateAverageTimesText("Aborted", "Aborted");
             return;
         }
-        const fillTextRenderTime = await measureRenderTime(fillTextCtx, renderGridWithFillText);
+        const fillTextRenderTime = await measureRenderTime(clearFillTextRenderer, renderGridWithFillText);
         fillTextRenderTimes.push(fillTextRenderTime);
         await updateAverageTimes(glyphRenderTimes, fillTextRenderTimes, i + 1, iterations);
     }
@@ -203,7 +255,7 @@ async function renderTests(iterations) {
             updateAverageTimesText("Aborted", "Aborted");
             return;
         }
-        const glyphRenderTime = await measureRenderTime(ctx, renderFunction);
+        const glyphRenderTime = await measureRenderTime(clearFunction, renderFunction);
         glyphRenderTimes.push(glyphRenderTime);
         await updateAverageTimes(glyphRenderTimes, fillTextRenderTimes, i + 1, iterations);
     }

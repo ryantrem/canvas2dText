@@ -6,6 +6,7 @@ let glyphXMap = {};
 let atlasBitmap = null;
 let glyphWidth = 10;
 let glyphHeight = 16;
+let targetCtx;
 
 // Initialize the glyph atlas
 // Key optimizations:
@@ -14,7 +15,8 @@ let glyphHeight = 16;
 // - Stores only X offsets instead of separate OffscreenCanvas/bitmap objects
 // Returns a Promise that resolves once the atlas bitmap is ready. Callers MUST
 // await this before rendering, otherwise render() will draw nothing (race).
-function init(font = "16px monospace", color = "black") {
+function init(canvas, font = "10px OpenSans, monospace", color = "black") {
+    targetCtx = canvas.getContext("2d");
     glyphXMap = {};
     atlasBitmap = null;
 
@@ -46,7 +48,7 @@ function init(font = "16px monospace", color = "black") {
 // Optimizations:
 // - Uses ImageBitmap (GPU-optimized) instead of canvas for faster drawing
 // - Pre-positions glyphs in a tight loop with minimal checks
-function render(ctx, text, x, y) {
+function render(text, x, y) {
     // Fallback to slower direct canvas drawing if bitmap not ready yet
     if (!atlasBitmap) {
         return;
@@ -58,7 +60,7 @@ function render(ctx, text, x, y) {
         const atlasX = glyphXMap[char];
         if (atlasX !== undefined) {
             // Extract source region from atlas and draw to target position
-            ctx.drawImage(
+            targetCtx.drawImage(
                 atlasBitmap,
                 atlasX,
                 0,

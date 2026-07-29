@@ -1,8 +1,10 @@
 // render parts of the grid on multiple web workers and transfer imagebitmap objects to the main thread to for drawing
 const numWorkers = 2;
 const workers = [];
+let targetCtx;
 
-function init() {
+function init(canvas) {
+    targetCtx = canvas.getContext("2d");
     if(workers.length > 0) {
         return;
     }
@@ -13,10 +15,7 @@ function init() {
     }
 }
 
-async function renderGrid(ctx, char) {
-    ctx.font = "OpenSans 20px monospace";
-    ctx.fillStyle = "black";
-   
+async function renderGrid(char) {
     for(let i = 0; i < numWorkers; i++) {
         const rows = 28 / numWorkers;
         workers[i].postMessage({ char, x: 0, y: i * rows, rows });
@@ -25,10 +24,14 @@ async function renderGrid(ctx, char) {
     // handle message from worker
     const promises = [];
     workers.forEach((worker) => {
-        const promise = new Promise((resolve) => {
+        const promise = new Promise((resolve, reject) => {
             worker.onmessage = (e) => {
-                const { x, y, imageBitmap } = e.data;
-                ctx.drawImage(imageBitmap, x * 80, y * 20);
+                const { error, x, y, imageBitmap } = e.data;
+                if (error) {
+                    reject(new Error(`Worker text rendering failed: ${error}`));
+                    return;
+                }
+                targetCtx.drawImage(imageBitmap, x * 80, y * 20);
                 resolve();
             }
         });

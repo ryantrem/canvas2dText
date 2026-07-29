@@ -112,7 +112,7 @@ async function createFontAsset() {
     return fontAsset;
 }
 
-async function init(canvas, font = "OpenSans 20px monospace", color = "black") {
+async function init(canvas, font = "10px OpenSans, monospace", color = "black") {
     targetCtx = canvas.getContext('2d');
 
     if (engine) {

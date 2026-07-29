@@ -1,15 +1,15 @@
 import opentype from './opentype.js';
 
-let font, fontSize, fontColor, ctx, charCache, advanceWidthCache;
+let font, fontSize, fontColor, targetCtx, charCache, advanceWidthCache;
 
-async function init(ctx, fontUrl, size, color) {
+async function init(canvas, fontUrl, size, color) {
     font = await opentype.load(fontUrl);
     fontSize = size;
     fontColor = color;
-    ctx = ctx;
+    targetCtx = canvas.getContext("2d");
     charCache = new Map();
     advanceWidthCache = new Map();
-    ctx.fillStyle = color;
+    targetCtx.fillStyle = color;
     cacheCharacterPaths();
 }
 
@@ -23,7 +23,7 @@ function cacheCharacterPaths() {
     }
 }
 
-function render(ctx, text, x, y) {
+function render(text, x, y) {
     if (!font) {
         console.error("Font not loaded");
         return;
@@ -32,18 +32,17 @@ function render(ctx, text, x, y) {
         cacheCharacterPaths();
     }
 
-    ctx.fillStyle = "black";
+    targetCtx.fillStyle = "black";
     let offsetX = x;
     for (const char of text) {
         const path = charCache.get(char);
         const advanceWidth = 10; //this.advanceWidthCache.get(char);
         if (path && advanceWidth !== undefined) {
             path.fill = fontColor;
-            path.draw2(ctx, offsetX, y);
+            path.draw2(targetCtx, offsetX, y);
             offsetX += advanceWidth;
         }
     }
 }
 
 export default { init, render };
-

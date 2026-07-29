@@ -3,9 +3,11 @@ let glyphWidth = 10; // Width of each glyph (assuming fixed width)
 let glyphHeight = 16; // Height of each glyph
 let cachedImageData = null;
 let cachedWidth = 0;
+let targetCtx;
 
 // Initialize glyph renderer
-function init(ctx, font = "16px monospace", color = "black") {
+function init(canvas, font = "10px OpenSans, monospace", color = "black") {
+    targetCtx = canvas.getContext("2d");
     const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,!? _:"; // Supported chars
     const offscreen = document.createElement("canvas");
     const glyphCount = chars.length;
@@ -29,11 +31,11 @@ function init(ctx, font = "16px monospace", color = "black") {
 }
 
 // Render text using putImageData
-function render(ctx, text, x, y) {
+function render(text, x, y) {
     const combinedWidth = text.length * glyphWidth;
 
     if (!cachedImageData || cachedWidth !== combinedWidth) {
-        cachedImageData = ctx.createImageData(combinedWidth, glyphHeight);
+        cachedImageData = targetCtx.createImageData(combinedWidth, glyphHeight);
         cachedWidth = combinedWidth;
     }
 
@@ -57,7 +59,7 @@ function render(ctx, text, x, y) {
         }
     }
 
-    ctx.putImageData(combinedImageData, x, y);
+    targetCtx.putImageData(combinedImageData, x, y);
 }
 
 export default { init, render };
