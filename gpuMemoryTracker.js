@@ -1,5 +1,6 @@
 const webGlTrackers = new WeakMap();
 const trackedGpuDevices = new WeakMap();
+const trackedGpuQueues = new WeakMap();
 const trackedGpuBuffers = new WeakMap();
 const trackedGpuTextures = new WeakMap();
 
@@ -22,12 +23,19 @@ function releaseAllocation(allocations, resource, tracker) {
 
 function createTracker() {
     let estimatedBytes = 0;
+    let uploadedBytes = 0;
     return {
         adjust(delta) {
             estimatedBytes += delta;
         },
+        addUploadedBytes(bytes) {
+            uploadedBytes += bytes;
+        },
         getEstimatedBytes() {
             return estimatedBytes;
+        },
+        getUploadedBytes() {
+            return uploadedBytes;
         },
     };
 }
@@ -112,6 +120,21 @@ export function trackWebGlAllocations(gl) {
         const buffer = boundBuffers.get(target);
         if (buffer) {
             replaceAllocation(bufferAllocations, buffer, getBufferDataSize(dataOrSize), tracker);
+            if (typeof dataOrSize !== "number" && dataOrSize) {
+                tracker.addUploadedBytes(getBufferDataSize(dataOrSize));
+            }
+        }
+        return result;
+    };
+
+    const originalBufferSubData = gl.bufferSubData.bind(gl);
+    gl.bufferSubData = (...args) => {
+        const result = originalBufferSubData(...args);
+        const [target, , data, sourceOffset = 0, length] = args;
+        if (boundBuffers.get(target) && data) {
+            const elementBytes = data.BYTES_PER_ELEMENT ?? 1;
+            const availableBytes = Math.max(0, data.byteLength - sourceOffset * elementBytes);
+            tracker.addUploadedBytes(length === undefined ? availableBytes : Math.min(availableBytes, length * elementBytes));
         }
         return result;
     };
@@ -171,6 +194,43 @@ export function trackWebGlAllocations(gl) {
         const bytes = width * height * getWebGlBytesPerPixel(gl, format ?? internalFormat, type);
         levels.set(levelKey, bytes);
         tracker.adjust(bytes - previousBytes);
+        const pixels = args.length >= 9 ? args[8] : args[5];
+        if (pixels) {
+            tracker.addUploadedBytes(bytes);
+        }
+        return result;
+    };
+
+    const originalTexSubImage2D = gl.texSubImage2D.bind(gl);
+    gl.texSubImage2D = (...args) => {
+        const result = originalTexSubImage2D(...args);
+        const target = args[0];
+        const bindingTarget = getTextureBindingTarget(gl, target);
+        if (!boundTextures.get(`${activeTextureUnit}:${bindingTarget}`)) {
+            return result;
+        }
+
+        let width;
+        let height;
+        let format;
+        let type;
+        let pixels;
+        if (args.length >= 9) {
+            width = args[4];
+            height = args[5];
+            format = args[6];
+            type = args[7];
+            pixels = args[8];
+        } else {
+            format = args[4];
+            type = args[5];
+            pixels = args[6];
+            width = pixels?.videoWidth ?? pixels?.displayWidth ?? pixels?.width ?? 0;
+            height = pixels?.videoHeight ?? pixels?.displayHeight ?? pixels?.height ?? 0;
+        }
+        if (pixels) {
+            tracker.addUploadedBytes(width * height * getWebGlBytesPerPixel(gl, format, type));
+        }
         return result;
     };
 
@@ -300,11 +360,17 @@ function estimateWebGpuTextureBytes(descriptor) {
     return bytes;
 }
 
+function estimateWebGpuTextureUploadBytes(descriptor, size) {
+    const [blockWidth, blockHeight, bytesPerBlock] = webGpuFormatBlocks[descriptor.format] ?? [1, 1, 4];
+    const [width, height, depthOrLayers] = getExtent(size);
+    return Math.ceil(width / blockWidth) * Math.ceil(height / blockHeight) * depthOrLayers * bytesPerBlock;
+}
+
 function installWebGpuHooks() {
     if (webGpuHooksInstalled) {
         return;
     }
-    if (!globalThis.GPUDevice || !globalThis.GPUBuffer || !globalThis.GPUTexture) {
+    if (!globalThis.GPUDevice || !globalThis.GPUQueue || !globalThis.GPUBuffer || !globalThis.GPUTexture) {
         throw new Error("WebGPU allocation tracking is unavailable in this browser");
     }
 
@@ -326,10 +392,35 @@ function installWebGpuHooks() {
         const tracker = trackedGpuDevices.get(this);
         if (tracker) {
             const bytes = estimateWebGpuTextureBytes(descriptor);
-            trackedGpuTextures.set(texture, { bytes, tracker });
+            trackedGpuTextures.set(texture, { bytes, tracker, descriptor });
             tracker.adjust(bytes);
         }
         return texture;
+    };
+
+    const originalWriteBuffer = GPUQueue.prototype.writeBuffer;
+    GPUQueue.prototype.writeBuffer = function(...args) {
+        const result = originalWriteBuffer.apply(this, args);
+        const [buffer, , data, dataOffset = 0, size] = args;
+        const allocation = trackedGpuBuffers.get(buffer);
+        const tracker = trackedGpuQueues.get(this);
+        if (allocation?.tracker === tracker) {
+            const availableBytes = Math.max(0, data.byteLength - dataOffset);
+            allocation.tracker.addUploadedBytes(size === undefined ? availableBytes : Math.min(availableBytes, size));
+        }
+        return result;
+    };
+
+    const originalWriteTexture = GPUQueue.prototype.writeTexture;
+    GPUQueue.prototype.writeTexture = function(...args) {
+        const result = originalWriteTexture.apply(this, args);
+        const [destination, , , size] = args;
+        const allocation = trackedGpuTextures.get(destination.texture);
+        const tracker = trackedGpuQueues.get(this);
+        if (allocation?.tracker === tracker) {
+            allocation.tracker.addUploadedBytes(estimateWebGpuTextureUploadBytes(allocation.descriptor, size));
+        }
+        return result;
     };
 
     const originalDestroyBuffer = GPUBuffer.prototype.destroy;
@@ -370,6 +461,7 @@ export function trackNextWebGpuDevice() {
         try {
             const device = await originalRequestDevice.apply(this, args);
             trackedGpuDevices.set(device, tracker);
+            trackedGpuQueues.set(device.queue, tracker);
             return device;
         } finally {
             if (adapterPrototype.requestDevice === requestTrackedDevice) {
@@ -382,6 +474,7 @@ export function trackNextWebGpuDevice() {
     adapterPrototype.requestDevice = requestTrackedDevice;
     return {
         getEstimatedBytes: tracker.getEstimatedBytes,
+        getUploadedBytes: tracker.getUploadedBytes,
         stopIntercepting() {
             if (intercepting && adapterPrototype.requestDevice === requestTrackedDevice) {
                 adapterPrototype.requestDevice = originalRequestDevice;

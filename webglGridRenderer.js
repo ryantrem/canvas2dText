@@ -7,6 +7,15 @@ let gl;
 let gpuMemoryTracker;
 const DEFAULT_FONT_SIZE = 10;
 const SUPPORTED_CHARACTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,!? _:";
+const LOCALIZED_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const COLUMNS = 30;
+const ROWS = 28;
+const COLUMN_WIDTH = 80;
+const ROW_HEIGHT = 20;
+
+const localizedCells = new Array(COLUMNS * ROWS);
+const localizedPositions = new Array(COLUMNS * ROWS);
+let localizedDrawScheduled = false;
 
 function getFont(fontSize) {
     return `${fontSize}px OpenSans, monospace`;
@@ -37,10 +46,10 @@ function renderGrid(char) {
     const positions = [];
     const cells = [];
 
-    for (let i = 0; i < 30; i++) {
-        for (let j = 0; j < 28; j++) {
-            cells.push(`${char}: ${i}_${27-j}`);
-            positions.push([i * 80, j * 20]);
+    for (let i = 0; i < COLUMNS; i++) {
+        for (let j = 0; j < ROWS; j++) {
+            cells.push(`${char}: ${i}_${ROWS - 1 - j}`);
+            positions.push([i * COLUMN_WIDTH, j * ROW_HEIGHT]);
         }
     }
 
@@ -54,18 +63,74 @@ function renderGrid(char) {
     glText.render();
 }
 
+function nextLocalizedCharacter(char) {
+    return LOCALIZED_CHARACTERS[(LOCALIZED_CHARACTERS.indexOf(char) + 1) % LOCALIZED_CHARACTERS.length];
+}
+
+function prepareLocalizedGrid() {
+    let index = 0;
+    for (let row = 0; row < ROWS; row++) {
+        for (let column = 0; column < COLUMNS; column++) {
+            localizedCells[index] = `${LOCALIZED_CHARACTERS[0]}: ${column}_${row}`;
+            localizedPositions[index] = [column * COLUMN_WIDTH, (ROWS - 1 - row) * ROW_HEIGHT];
+            index++;
+        }
+    }
+    drawLocalizedGrid();
+}
+
+function drawLocalizedGrid() {
+    localizedDrawScheduled = false;
+    // gl-text has one Text and one draw path here. Its normal update flattens the
+    // stable cell/position arrays again, intentionally uploading the whole grid
+    // even though only a few cells changed.
+    glText.update({
+        position: localizedPositions,
+        text: localizedCells,
+        font: getFont(DEFAULT_FONT_SIZE),
+        kerning: false,
+    });
+    clearCanvas(gl);
+    glText.render();
+}
+
+// Callers apply cell updates and never ask for a draw. Coalescing on the
+// microtask queue collapses a burst of updates into a single draw once the
+// caller's synchronous work finishes, which is how an application batches
+// edits into one frame.
+function scheduleLocalizedDraw() {
+    if (localizedDrawScheduled) {
+        return;
+    }
+    localizedDrawScheduled = true;
+    queueMicrotask(() => {
+        if (localizedDrawScheduled) {
+            drawLocalizedGrid();
+        }
+    });
+}
+
+function updateLocalizedCell(index) {
+    if (index < 0 || index >= COLUMNS * ROWS) {
+        throw new Error("Localized cell index is outside the grid");
+    }
+    const current = localizedCells[index];
+    localizedCells[index] = `${nextLocalizedCharacter(current[0])}${current.slice(1)}`;
+    scheduleLocalizedDraw();
+}
+
 function renderZoomGrid(fontSize, char = "A") {
     clearCanvas(gl);
 
     const scale = fontSize / DEFAULT_FONT_SIZE;
     const positions = [];
     const cells = [];
-    for (let i = 0; i < 30; i++) {
-        for (let j = 0; j < 28; j++) {
+    for (let i = 0; i < COLUMNS; i++) {
+        for (let j = 0; j < ROWS; j++) {
             cells.push(`${char}: ${i}_${j}`);
             positions.push([
-                i * 80 * scale,
-                gl.drawingBufferHeight - (j + 1) * 20 * scale,
+                i * COLUMN_WIDTH * scale,
+                gl.drawingBufferHeight - (j + 1) * ROW_HEIGHT * scale,
             ]);
         }
     }
@@ -92,6 +157,10 @@ function getEstimatedGpuBytes() {
     return gpuMemoryTracker?.getEstimatedBytes();
 }
 
+function getUploadedGpuBytes() {
+    return gpuMemoryTracker?.getUploadedBytes();
+}
+
 function dispose() {
     if (!glText) {
         return;
@@ -103,4 +172,13 @@ function dispose() {
     gpuMemoryTracker = undefined;
 }
 
-export default { init, renderGrid, renderZoomGrid, getEstimatedGpuBytes, dispose };
+export default {
+    init,
+    renderGrid,
+    prepareLocalizedGrid,
+    updateLocalizedCell,
+    renderZoomGrid,
+    getEstimatedGpuBytes,
+    getUploadedGpuBytes,
+    dispose,
+};

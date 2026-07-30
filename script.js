@@ -11,11 +11,21 @@ const DEFAULT_FONT_SIZE = 10;
 const FILL_TEXT_FONT = `${DEFAULT_FONT_SIZE}px OpenSans, monospace`;
 const GPU_MEMORY_TRACKING_KEY = "gpu-memory-tracking";
 const ZOOM_SCENARIO = "zoom";
+const LOCALIZED_SCENARIO = "localized";
 const ZOOM_CHARACTER = "A";
 const WARMUP_ITERATIONS = 10;
 const ZOOM_RENDERERS = new Set(["webgl", "babylonLite"]);
+const LOCALIZED_RENDERERS = new Set(["webgl", "babylonLite"]);
+const LOCALIZED_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const COLUMNS = 30;
+const ROWS = 28;
+const CELL_COUNT = COLUMNS * ROWS;
+const COLUMN_WIDTH = 80;
+const ROW_HEIGHT = 20;
+const TEXT_BASELINE = 12;
 const targetCanvases = new Map();
 let fillTextCtx;
+const localizedFillTextCells = new Array(CELL_COUNT);
 
 // Add your JavaScript code here
 console.log("JavaScript file is linked successfully.");
@@ -96,6 +106,10 @@ function renderZoomGridWithWebGL(fontSize) {
     webglGridRenderer.renderZoomGrid(fontSize, ZOOM_CHARACTER);
 }
 
+function updateLocalizedCellWithWebGL(index) {
+    webglGridRenderer.updateLocalizedCell(index);
+}
+
 async function renderGridWithBabylon() {
     const char = getRandomCharacter();
     babylonGridRenderer.renderGrid(char);
@@ -108,6 +122,10 @@ async function renderGridWithBabylonLite() {
 
 function renderZoomGridWithBabylonLite(fontSize) {
     babylonLiteGridRenderer.renderZoomGrid(fontSize);
+}
+
+function updateLocalizedCellWithBabylonLite(index) {
+    babylonLiteGridRenderer.updateLocalizedCell(index);
 }
 
 function getFont(fontSize) {
@@ -148,6 +166,43 @@ function renderZoomGridWithFillText(fontSize) {
             );
         }
     }
+}
+
+function nextLocalizedCharacter(char) {
+    return LOCALIZED_CHARACTERS[(LOCALIZED_CHARACTERS.indexOf(char) + 1) % LOCALIZED_CHARACTERS.length];
+}
+
+function drawLocalizedFillTextCell(index) {
+    const column = index % COLUMNS;
+    const row = Math.floor(index / COLUMNS);
+    fillTextCtx.fillText(
+        localizedFillTextCells[index],
+        column * COLUMN_WIDTH,
+        row * ROW_HEIGHT + TEXT_BASELINE,
+    );
+}
+
+function prepareLocalizedFillTextGrid() {
+    clearFillTextRenderer();
+    fillTextCtx.font = FILL_TEXT_FONT;
+    fillTextCtx.fillStyle = "black";
+    let index = 0;
+    for (let row = 0; row < ROWS; row++) {
+        for (let column = 0; column < COLUMNS; column++) {
+            localizedFillTextCells[index] = `${LOCALIZED_CHARACTERS[0]}: ${column}_${row}`;
+            drawLocalizedFillTextCell(index);
+            index++;
+        }
+    }
+}
+
+function updateLocalizedFillTextCell(index) {
+    const current = localizedFillTextCells[index];
+    localizedFillTextCells[index] = `${nextLocalizedCharacter(current[0])}${current.slice(1)}`;
+    const column = index % COLUMNS;
+    const row = Math.floor(index / COLUMNS);
+    fillTextCtx.clearRect(column * COLUMN_WIDTH, row * ROW_HEIGHT, COLUMN_WIDTH, ROW_HEIGHT);
+    drawLocalizedFillTextCell(index);
 }
 
 function yieldToNextFrame() {
@@ -196,7 +251,7 @@ function updateAverageTimesText(glyphRenderText, fillTextRenderText, iteration, 
 
 function formatBytes(bytes) {
     if (bytes < 1024) {
-        return `${bytes} B`;
+        return `${Math.round(bytes)} B`;
     }
     if (bytes < 1024 * 1024) {
         return `${(bytes / 1024).toFixed(1)} KiB`;
@@ -223,6 +278,41 @@ function updateGpuMemoryUsage(selectedTest, trackingEnabled) {
     gpuMemoryElem.textContent = estimatedBytes === undefined ? "Measuring..." : formatBytes(estimatedBytes);
 }
 
+function getUploadedGpuBytes(selectedTest) {
+    if (selectedTest === "webgl") {
+        return webglGridRenderer.getUploadedGpuBytes();
+    }
+    if (selectedTest === "babylonLite") {
+        return babylonLiteGridRenderer.getUploadedGpuBytes();
+    }
+    return undefined;
+}
+
+function updateGpuUploadUsage(selectedTest, trackingEnabled, averageBytes) {
+    const gpuUploadElem = document.getElementById("gpuUploadPerFrame");
+    if (selectedTest !== "webgl" && selectedTest !== "babylonLite") {
+        gpuUploadElem.textContent = "N/A";
+    } else if (!trackingEnabled) {
+        gpuUploadElem.textContent = "Disabled";
+    } else if (averageBytes === undefined) {
+        gpuUploadElem.textContent = "Measuring...";
+    } else {
+        gpuUploadElem.textContent = formatBytes(averageBytes);
+    }
+}
+
+function updateInstanceUtilization(selectedTest, scenario) {
+    const utilizationElem = document.getElementById("instanceUtilization");
+    if (selectedTest !== "babylonLite" || scenario !== LOCALIZED_SCENARIO) {
+        utilizationElem.textContent = "N/A";
+        return;
+    }
+    const utilization = babylonLiteGridRenderer.getLocalizedInstanceUtilization();
+    utilizationElem.textContent = utilization
+        ? `${utilization.liveSlots} / ${utilization.reservedSlots} (${utilization.percent.toFixed(1)}%)`
+        : "Measuring...";
+}
+
 let abortController = new AbortController();
 
 function getPositiveNumber(inputId, fallback) {
@@ -238,6 +328,16 @@ function getZoomFontSize(iteration, iterations, baseFontSize, maxZoom) {
     return Math.max(1, Math.round(baseFontSize * zoom));
 }
 
+// The driver owns the update loop so it controls update timing; it hands the
+// renderer one cell at a time. GPU renderers coalesce their own draw onto the
+// microtask queue, so a burst of updates collapses into a single frame. The
+// await in measureRenderTime drains that draw before the end timestamp is taken.
+function sweepLocalizedCells(updateCell) {
+    for (let index = 0; index < CELL_COUNT; index++) {
+        updateCell(index);
+    }
+}
+
 async function renderTests(iterations, { preview = false } = {}) {
     abortController = new AbortController();
     const signal = abortController.signal;
@@ -245,8 +345,12 @@ async function renderTests(iterations, { preview = false } = {}) {
     const selectedTest = document.querySelector('input[name="renderer"]:checked').value;
     const scenario = document.getElementById("scenarioSelect").value;
     const isZoomScenario = scenario === ZOOM_SCENARIO;
+    const isLocalizedScenario = scenario === LOCALIZED_SCENARIO;
     if (isZoomScenario && !ZOOM_RENDERERS.has(selectedTest)) {
         throw new Error(`Renderer ${selectedTest} does not support the high-quality zoom scenario`);
+    }
+    if (isLocalizedScenario && !LOCALIZED_RENDERERS.has(selectedTest)) {
+        throw new Error(`Renderer ${selectedTest} does not support the localized cell updates scenario`);
     }
 
     const baseFontSize = isZoomScenario
@@ -264,6 +368,8 @@ async function renderTests(iterations, { preview = false } = {}) {
     await document.fonts.load(getFont(baseFontSize));
     initFillTextRenderer(fillTextCanvas, baseFontSize);
     updateGpuMemoryUsage(selectedTest, trackGpuMemory);
+    updateGpuUploadUsage(selectedTest, trackGpuMemory);
+    updateInstanceUtilization(selectedTest, scenario);
 
     if (selectedTest !== "babylonLite" && selectedTest !== "webgl") {
         putImageGlyphRenderer.init(canvas, FILL_TEXT_FONT, "black");
@@ -282,6 +388,10 @@ async function renderTests(iterations, { preview = false } = {}) {
         renderFunction = selectedTest === "webgl"
             ? renderZoomGridWithWebGL
             : renderZoomGridWithBabylonLite;
+    } else if (isLocalizedScenario) {
+        renderFunction = selectedTest === "webgl"
+            ? updateLocalizedCellWithWebGL
+            : updateLocalizedCellWithBabylonLite;
     } else {
         switch(selectedTest) {
             case "putImage":
@@ -315,6 +425,9 @@ async function renderTests(iterations, { preview = false } = {}) {
 
     if (selectedTest === "webgl") {
         webglGridRenderer.init(canvas, { trackGpuMemory, baseFontSize });
+        if (isLocalizedScenario) {
+            webglGridRenderer.prepareLocalizedGrid();
+        }
     } else if (selectedTest === "babylon") {
         updateAverageTimesText("Loading babylon.js", "Loading babylon.js");
         await babylonGridRenderer.init(canvas, FILL_TEXT_FONT, "black");
@@ -329,6 +442,10 @@ async function renderTests(iterations, { preview = false } = {}) {
         );
         if (isZoomScenario) {
             babylonLiteGridRenderer.prepareZoomGrid();
+        } else if (isLocalizedScenario) {
+            babylonLiteGridRenderer.prepareLocalizedGrid();
+        } else {
+            babylonLiteGridRenderer.prepareDynamicGrid();
         }
     }
 
@@ -342,53 +459,73 @@ async function renderTests(iterations, { preview = false } = {}) {
         : () => clearCanvas(canvas);
     const fillTextRenderFunction = isZoomScenario
         ? renderZoomGridWithFillText
-        : renderGridWithFillText;
+        : isLocalizedScenario
+            ? () => sweepLocalizedCells(updateLocalizedFillTextCell)
+            : renderGridWithFillText;
+    const glyphRenderFunction = isLocalizedScenario
+        ? () => sweepLocalizedCells(renderFunction)
+        : renderFunction;
+    const fillTextClearFunction = isLocalizedScenario ? () => {} : clearFillTextRenderer;
+    const getStepValue = (iteration) => {
+        if (!isZoomScenario) {
+            return undefined;
+        }
+        return preview
+            ? baseFontSize
+            : getZoomFontSize(iteration, iterations, baseFontSize, maxZoom);
+    };
+
+    if (isLocalizedScenario) {
+        prepareLocalizedFillTextGrid();
+        updateInstanceUtilization(selectedTest, scenario);
+    }
 
     // warmup iterations
-    updateAverageTimesText("Warmup", "Warmup");
-    for (let i = 0; i < WARMUP_ITERATIONS; i++) {
+    const warmupIterations = preview ? 0 : WARMUP_ITERATIONS;
+    if (warmupIterations > 0) {
+        updateAverageTimesText("Warmup", "Warmup");
+    }
+    for (let i = 0; i < warmupIterations; i++) {
         if (signal.aborted) {
             updateAverageTimesText("Aborted", "Aborted");
             return;
         }
-        await measureRenderTime(clearFunction, renderFunction, baseFontSize);
-        await measureRenderTime(clearFillTextRenderer, fillTextRenderFunction, baseFontSize);
+        await measureRenderTime(fillTextClearFunction, fillTextRenderFunction, baseFontSize);
+        await measureRenderTime(clearFunction, glyphRenderFunction, baseFontSize);
+    }
+    if (isLocalizedScenario && warmupIterations > 0) {
+        if (selectedTest === "webgl") {
+            webglGridRenderer.prepareLocalizedGrid();
+        } else {
+            babylonLiteGridRenderer.prepareLocalizedGrid();
+        }
+        prepareLocalizedFillTextGrid();
     }
     updateGpuMemoryUsage(selectedTest, trackGpuMemory);
+    updateInstanceUtilization(selectedTest, scenario);
 
-    // run tests
+    const uploadStart = getUploadedGpuBytes(selectedTest);
     for (let i = 0; i < iterations; i++) {
         if (signal.aborted) {
             updateAverageTimesText("Aborted", "Aborted");
             return;
         }
-        const stepValue = isZoomScenario
-            ? preview
-                ? baseFontSize
-                : getZoomFontSize(i, iterations, baseFontSize, maxZoom)
-            : undefined;
+        const stepValue = getStepValue(i);
         const fillTextRenderTime = await measureRenderTime(
-            clearFillTextRenderer,
+            fillTextClearFunction,
             fillTextRenderFunction,
             stepValue,
         );
         fillTextRenderTimes.push(fillTextRenderTime);
-        updateAverageTimes(glyphRenderTimes, fillTextRenderTimes, i + 1, iterations);
-    }
-
-    for (let i = 0; i < iterations; i++) {
-        if (signal.aborted) {
-            updateAverageTimesText("Aborted", "Aborted");
-            return;
-        }
-        const stepValue = isZoomScenario
-            ? preview
-                ? baseFontSize
-                : getZoomFontSize(i, iterations, baseFontSize, maxZoom)
-            : undefined;
-        const glyphRenderTime = await measureRenderTime(clearFunction, renderFunction, stepValue);
+        const glyphRenderTime = await measureRenderTime(clearFunction, glyphRenderFunction, stepValue);
         glyphRenderTimes.push(glyphRenderTime);
         updateGpuMemoryUsage(selectedTest, trackGpuMemory);
+        const uploadedBytes = getUploadedGpuBytes(selectedTest);
+        const averageUpload = uploadStart === undefined || uploadedBytes === undefined
+            ? undefined
+            : (uploadedBytes - uploadStart) / (i + 1);
+        updateGpuUploadUsage(selectedTest, trackGpuMemory, averageUpload);
+        updateInstanceUtilization(selectedTest, scenario);
         updateAverageTimes(glyphRenderTimes, fillTextRenderTimes, i + 1, iterations);
     }
 
@@ -400,6 +537,7 @@ window.addEventListener('load', function() {
     const scenarioSelect = document.getElementById("scenarioSelect");
     const baseFontSizeInput = document.getElementById("baseFontSizeInput");
     const maxZoomInput = document.getElementById("maxZoomInput");
+    const iterationsLabel = document.getElementById("iterationsLabel");
     const gpuMemoryTracking = document.getElementById("gpuMemoryTracking");
     const savedGpuMemoryTracking = sessionStorage.getItem(GPU_MEMORY_TRACKING_KEY);
     if (savedGpuMemoryTracking !== null) {
@@ -409,7 +547,7 @@ window.addEventListener('load', function() {
         sessionStorage.setItem(GPU_MEMORY_TRACKING_KEY, String(gpuMemoryTracking.checked));
         location.reload();
     });
-    renderTests(1);
+    renderTests(1, { preview: true });
 
     const rerenderButton = document.getElementById("rerenderButton");
     rerenderButton.addEventListener("click", () => {
@@ -424,10 +562,13 @@ window.addEventListener('load', function() {
     };
     const updateScenarioControls = () => {
         const isZoomScenario = scenarioSelect.value === ZOOM_SCENARIO;
+        const isLocalizedScenario = scenarioSelect.value === LOCALIZED_SCENARIO;
         baseFontSizeInput.disabled = !isZoomScenario;
         maxZoomInput.disabled = !isZoomScenario;
+        iterationsLabel.textContent = isLocalizedScenario ? "Sweeps:" : "#:";
         for (const input of rendererInputs) {
-            input.disabled = isZoomScenario && !ZOOM_RENDERERS.has(input.value);
+            input.disabled = (isZoomScenario && !ZOOM_RENDERERS.has(input.value))
+                || (isLocalizedScenario && !LOCALIZED_RENDERERS.has(input.value));
         }
         const selectedInput = document.querySelector('input[name="renderer"]:checked');
         if (selectedInput.disabled) {
@@ -443,6 +584,10 @@ window.addEventListener('load', function() {
         renderTests(1, { preview: true });
     });
     baseFontSizeInput.addEventListener("input", () => {
+        abortController.abort();
+        renderTests(1, { preview: true });
+    });
+    maxZoomInput.addEventListener("input", () => {
         abortController.abort();
         renderTests(1, { preview: true });
     });

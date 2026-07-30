@@ -9,6 +9,7 @@ const SUPPORTED_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 
 const COLUMNS = 30;
 const ROWS = 28;
+const CELL_COUNT = COLUMNS * ROWS;
 const COLUMN_WIDTH = 80;
 const ROW_HEIGHT = 20;
 const TEXT_BASELINE = 12;
@@ -117,7 +118,7 @@ function createGridTemplate(lite, textData, fontSize) {
                 y: -(row * ROW_HEIGHT + TEXT_BASELINE),
             });
         }
-        cells[lineIndex] = { start, end: glyphs.length, column };
+        cells[lineIndex] = { start, end: glyphs.length, column, row };
     }
 
     const gridRun = {
@@ -164,6 +165,55 @@ function createRunForCharacter(baseRun, cells, template) {
     };
 }
 
+function createCellRunForCharacter(baseRun, cell, template) {
+    const baseGlyphs = baseRun.glyphs;
+    const glyphs = new Array(cell.end - cell.start);
+    const first = baseGlyphs[cell.start];
+    const colon = baseGlyphs[cell.start + 1];
+    glyphs[0] = {
+        ...first,
+        glyphId: template.characterGlyphId,
+        x: cell.column * COLUMN_WIDTH + template.characterX,
+    };
+    glyphs[1] = {
+        ...colon,
+        glyphId: template.colonGlyphId,
+        x: cell.column * COLUMN_WIDTH + template.colonX,
+    };
+    for (let sourceIndex = cell.start + 2; sourceIndex < cell.end; sourceIndex++) {
+        glyphs[sourceIndex - cell.start] = {
+            ...baseGlyphs[sourceIndex],
+            x: baseGlyphs[sourceIndex].x + template.suffixShift,
+        };
+    }
+    return {
+        ...baseRun,
+        glyphs,
+    };
+}
+
+// Mirrors createCellRunForCharacter but writes into the run that TextData
+// already tracks, so a cell update allocates nothing. replaceRun only guards
+// against duplicate references when previous !== run, so handing back the same
+// object is legal and still re-emits the run's glyph instances.
+function mutateCellRunForCharacter(run, baseRun, cell, template) {
+    const baseGlyphs = baseRun.glyphs;
+    const glyphs = run.glyphs;
+    const columnOffset = cell.column * COLUMN_WIDTH;
+
+    glyphs[0].glyphId = template.characterGlyphId;
+    glyphs[0].x = columnOffset + template.characterX;
+    glyphs[1].glyphId = template.colonGlyphId;
+    glyphs[1].x = columnOffset + template.colonX;
+    for (let sourceIndex = cell.start + 2; sourceIndex < cell.end; sourceIndex++) {
+        glyphs[sourceIndex - cell.start].x = baseGlyphs[sourceIndex].x + template.suffixShift;
+    }
+}
+
+function nextLocalizedCharacter(char) {
+    return SUPPORTED_CHARACTERS[(SUPPORTED_CHARACTERS.indexOf(char) + 1) % SUPPORTED_CHARACTERS.length];
+}
+
 async function initialize(canvas, fontUrl, fontSize, color, options) {
     if (!navigator.gpu) {
         throw new Error("Babylon Lite Slug renderer requires WebGPU");
@@ -195,6 +245,7 @@ async function initialize(canvas, fontUrl, fontSize, color, options) {
     const characterTemplates = createCharacterTemplates(textData.runs[0], fontSize);
     lite.updateDefaultTextData(textData, buildGridText(SUPPORTED_CHARACTERS[0]), textColor);
     const { baseRun, cells } = createGridTemplate(lite, textData, fontSize);
+    const localizedCells = [...cells].sort((a, b) => a.row - b.row || a.column - b.column);
 
     const layer = lite.createTextLayer(textData);
     const renderer = lite.createTextRenderer(engine, {
@@ -215,6 +266,10 @@ async function initialize(canvas, fontUrl, fontSize, color, options) {
         fontSize,
         textData,
         currentCharacter: ZOOM_CHARACTER,
+        localizedCharacters: new Array(CELL_COUNT).fill(ZOOM_CHARACTER),
+        localizedCells,
+        localizedFrameScheduled: false,
+        representation: "dynamic",
     };
 }
 
@@ -238,7 +293,27 @@ function renderGrid(char) {
     state.lite.renderFrame(state.engine, 0);
 }
 
+function prepareDynamicGrid() {
+    if (!state) {
+        throw new Error("Babylon Lite Slug renderer is not initialized");
+    }
+
+    const { baseRun, layer, lite, textData } = state;
+    lite.updateTextData(textData, {
+        update: "reset",
+        runs: [baseRun],
+    });
+    state.currentCharacter = ZOOM_CHARACTER;
+    state.representation = "dynamic";
+    state.localizedFrameScheduled = false;
+    layer.scale = 1;
+    lite.renderFrame(state.engine, 0);
+}
+
 function setGridCharacter(char) {
+    if (state.representation !== "dynamic") {
+        throw new Error("Babylon Lite Slug dynamic grid was not prepared");
+    }
     if (state.currentCharacter === char) {
         return;
     }
@@ -258,11 +333,85 @@ function setGridCharacter(char) {
     state.currentCharacter = char;
 }
 
+function prepareLocalizedGrid() {
+    if (!state) {
+        throw new Error("Babylon Lite Slug renderer is not initialized");
+    }
+
+    const { baseRun, characterTemplates, layer, lite, localizedCells, textData } = state;
+    const template = characterTemplates.get(ZOOM_CHARACTER);
+    const runs = localizedCells.map((cell) => createCellRunForCharacter(baseRun, cell, template));
+    lite.updateTextData(textData, {
+        update: "reset",
+        runs,
+    });
+    state.localizedCharacters.fill(ZOOM_CHARACTER);
+    state.representation = "localized";
+    state.localizedFrameScheduled = false;
+    layer.scale = 1;
+    lite.renderFrame(state.engine, 0);
+}
+
+// Callers apply cell updates and never ask for a frame. Coalescing on the
+// microtask queue collapses a burst of updates into a single renderFrame once
+// the caller's synchronous work finishes, which is how an application batches
+// edits into one frame.
+function scheduleLocalizedFrame() {
+    if (state.localizedFrameScheduled) {
+        return;
+    }
+    state.localizedFrameScheduled = true;
+    const scheduledState = state;
+    queueMicrotask(() => {
+        if (state !== scheduledState || !scheduledState.localizedFrameScheduled) {
+            return;
+        }
+        scheduledState.localizedFrameScheduled = false;
+        scheduledState.lite.renderFrame(scheduledState.engine, 0);
+    });
+}
+
+function updateLocalizedCell(index) {
+    if (!state || state.representation !== "localized") {
+        throw new Error("Babylon Lite Slug localized grid was not prepared");
+    }
+    if (index < 0 || index >= CELL_COUNT) {
+        throw new Error("Localized cell index is outside the grid");
+    }
+
+    const {
+        baseRun,
+        characterTemplates,
+        lite,
+        localizedCells,
+        localizedCharacters,
+        textData,
+    } = state;
+    const nextCharacter = nextLocalizedCharacter(localizedCharacters[index]);
+    // reset keeps our run objects and replaceRun hands the same reference back,
+    // so runs[index] stays stable for the whole scenario.
+    const run = textData.runs[index];
+
+    mutateCellRunForCharacter(
+        run,
+        baseRun,
+        localizedCells[index],
+        characterTemplates.get(nextCharacter),
+    );
+    lite.updateTextData(textData, {
+        update: "replaceRun",
+        previous: index,
+        run,
+    });
+    localizedCharacters[index] = nextCharacter;
+    scheduleLocalizedFrame();
+}
+
 function prepareZoomGrid() {
     if (!state) {
         throw new Error("Babylon Lite Slug renderer is not initialized");
     }
-    setGridCharacter(ZOOM_CHARACTER);
+    prepareDynamicGrid();
 }
 
 function renderZoomGrid(fontSize) {
@@ -280,10 +429,36 @@ function getEstimatedGpuBytes() {
     return state?.gpuMemoryTracker?.getEstimatedBytes();
 }
 
+function getUploadedGpuBytes() {
+    return state?.gpuMemoryTracker?.getUploadedBytes();
+}
+
+function getLocalizedInstanceUtilization() {
+    if (!state || state.representation !== "localized") {
+        return undefined;
+    }
+    const liveSlots = state.textData.runs.reduce((total, run) => total + run.glyphs.length, 0);
+    // Babylon Lite 1.11 has no public reserved-slot accessor. Keep the
+    // version-sensitive TextData field isolated in this demo adapter.
+    const reservedSlots = state.textData._instanceCount;
+    return {
+        liveSlots,
+        reservedSlots,
+        percent: reservedSlots === 0 ? 0 : liveSlots / reservedSlots * 100,
+        runCount: state.textData.runs.length,
+        drawCalls: state.engine.drawCallCount,
+    };
+}
+
 export default {
     init,
+    prepareDynamicGrid,
     renderGrid,
+    prepareLocalizedGrid,
+    updateLocalizedCell,
     prepareZoomGrid,
     renderZoomGrid,
     getEstimatedGpuBytes,
+    getUploadedGpuBytes,
+    getLocalizedInstanceUtilization,
 };

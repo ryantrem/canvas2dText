@@ -20,11 +20,11 @@
         }
         #renderTimes {
             display: grid;
-            grid-template-columns: auto auto auto;
+            grid-template-columns: max-content repeat(4, auto);
             gap: 1px;
             margin-top: 10px;
             margin-bottom: 10px;
-            max-width: 720px;
+            max-width: 1040px;
         }
         #renderTimes div {
             padding: 5px;
@@ -94,9 +94,10 @@
                 <select id="scenarioSelect">
                     <option value="dynamic">Dynamic text update</option>
                     <option value="zoom">High-quality zoom</option>
+                    <option value="localized">Localized cell updates</option>
                 </select>
             </label>
-            <label for="iterationsInput">#:</label>
+            <label for="iterationsInput" id="iterationsLabel">#:</label>
             <input class="benchmarkInput" type="number" id="iterationsInput" value="50" min="1">
             <label class="benchmarkControl" for="baseFontSizeInput">
                 Base px:
@@ -144,23 +145,31 @@
 
     </div>
     <div id="renderTimes">
-        <div></div>
-        <div title="CPU-side rendering work and submission; does not wait for GPU completion">Average CPU time</div>
-        <div title="Requested GPU buffer and texture bytes; excludes the canvas surface and driver overhead">
-            <label id="gpuMemoryTrackingLabel">
-                Estimated GPU allocations
-                <input type="checkbox" id="gpuMemoryTracking" aria-label="Track estimated GPU allocations">
+        <div>
+            <label id="gpuMemoryTrackingLabel" title="Opt in to GPU allocation and upload instrumentation">
+                GPU metrics
+                <input type="checkbox" id="gpuMemoryTracking" aria-label="Track estimated GPU allocations and uploads">
             </label>
         </div>
+        <div title="CPU-side rendering work and submission; does not wait for GPU completion">Average CPU time</div>
+        <div title="Requested GPU buffer and texture bytes; excludes the canvas surface and driver overhead">GPU allocations</div>
+        <div title="Average bytes passed to tracked GPU buffer and texture upload APIs during measured renderer iterations">GPU upload / frame</div>
+        <div title="Live Babylon Lite glyph slots divided by reserved TextData slots">Instance utilization</div>
         <div>Current iteration:</div>
         <div id="currentIteration"></div>
         <div>-</div>
+        <div>-</div>
+        <div>-</div>
         <div>fillText average time:</div>
         <div id="fillTextRenderTime"></div>
-        <div>-</div>
+        <div>N/A</div>
+        <div>N/A</div>
+        <div>N/A</div>
         <div>GlyphRenderer average time:</div>
         <div id="glyphRenderTime"></div>
         <div id="gpuMemoryUsage">Disabled</div>
+        <div id="gpuUploadPerFrame">Disabled</div>
+        <div id="instanceUtilization">N/A</div>
     </div>
     <div>FillTextRenderer</div>
     <canvas id="fillTextCanvas" width="2400" height="560"></canvas>
