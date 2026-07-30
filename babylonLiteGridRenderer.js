@@ -2,6 +2,8 @@
 // The published browser bundle includes TextShaper, glyph extraction, and the
 // WebGPU renderer, so this demo does not need a package manager or bundler.
 
+import { trackNextWebGpuDevice } from "./gpuMemoryTracker.js";
+
 const BABYLON_LITE_URL = "https://cdn.jsdelivr.net/npm/@babylonjs/lite@1.11.0/dist/index.js";
 const SUPPORTED_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
@@ -10,6 +12,7 @@ const ROWS = 28;
 const COLUMN_WIDTH = 80;
 const ROW_HEIGHT = 20;
 const TEXT_BASELINE = 12;
+const ZOOM_CHARACTER = "A";
 
 let initPromise;
 let state;
@@ -161,17 +164,23 @@ function createRunForCharacter(baseRun, cells, template) {
     };
 }
 
-async function initialize(canvas, fontUrl, fontSize, color) {
+async function initialize(canvas, fontUrl, fontSize, color, options) {
     if (!navigator.gpu) {
         throw new Error("Babylon Lite Slug renderer requires WebGPU");
     }
     const lite = await import(BABYLON_LITE_URL);
-    const engine = await lite.createEngine(canvas, {
-        alphaMode: "premultiplied",
-        maxDevicePixelRatio: 1,
-        msaaSamples: 1,
-        srgb: false,
-    });
+    const gpuMemoryTracker = options.trackGpuMemory ? trackNextWebGpuDevice() : undefined;
+    let engine;
+    try {
+        engine = await lite.createEngine(canvas, {
+            alphaMode: "premultiplied",
+            maxDevicePixelRatio: 1,
+            msaaSamples: 1,
+            srgb: false,
+        });
+    } finally {
+        gpuMemoryTracker?.stopIntercepting();
+    }
     const font = await lite.loadFont(fontUrl);
     const textColor = toLinearRgba(color);
 
@@ -200,14 +209,18 @@ async function initialize(canvas, fontUrl, fontSize, color) {
         cells,
         characterTemplates,
         engine,
+        gpuMemoryTracker,
+        layer,
         lite,
+        fontSize,
         textData,
+        currentCharacter: ZOOM_CHARACTER,
     };
 }
 
-async function init(canvas, fontUrl = "./OpenSans-Regular.ttf", fontSize = 10, color = "black") {
+async function init(canvas, fontUrl = "./OpenSans-Regular.ttf", fontSize = 10, color = "black", options = {}) {
     if (!initPromise) {
-        initPromise = initialize(canvas, fontUrl, fontSize, color).catch((error) => {
+        initPromise = initialize(canvas, fontUrl, fontSize, color, options).catch((error) => {
             initPromise = undefined;
             throw error;
         });
@@ -220,7 +233,17 @@ function renderGrid(char) {
         throw new Error("Babylon Lite Slug renderer is not initialized");
     }
 
-    const { baseRun, cells, characterTemplates, engine, lite, textData } = state;
+    setGridCharacter(char);
+    state.layer.scale = 1;
+    state.lite.renderFrame(state.engine, 0);
+}
+
+function setGridCharacter(char) {
+    if (state.currentCharacter === char) {
+        return;
+    }
+
+    const { baseRun, cells, characterTemplates, lite, textData } = state;
     const template = characterTemplates.get(char);
     if (!template) {
         throw new Error(`Babylon Lite Slug renderer does not support character: ${char}`);
@@ -232,7 +255,35 @@ function renderGrid(char) {
         previous: textData.runs[0],
         run: nextRun,
     });
-    lite.renderFrame(engine, 0);
+    state.currentCharacter = char;
 }
 
-export default { init, renderGrid };
+function prepareZoomGrid() {
+    if (!state) {
+        throw new Error("Babylon Lite Slug renderer is not initialized");
+    }
+    setGridCharacter(ZOOM_CHARACTER);
+}
+
+function renderZoomGrid(fontSize) {
+    if (!state) {
+        throw new Error("Babylon Lite Slug renderer is not initialized");
+    }
+
+    // TextLayer.scale is Babylon Lite's Slug MVP transform. It scales both glyph
+    // outlines and grid positions while retaining the existing shaped run/curve atlas.
+    state.layer.scale = fontSize / state.fontSize;
+    state.lite.renderFrame(state.engine, 0);
+}
+
+function getEstimatedGpuBytes() {
+    return state?.gpuMemoryTracker?.getEstimatedBytes();
+}
+
+export default {
+    init,
+    renderGrid,
+    prepareZoomGrid,
+    renderZoomGrid,
+    getEstimatedGpuBytes,
+};

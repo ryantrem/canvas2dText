@@ -20,11 +20,11 @@
         }
         #renderTimes {
             display: grid;
-            grid-template-columns: auto auto;
+            grid-template-columns: auto auto auto;
             gap: 1px;
             margin-top: 10px;
             margin-bottom: 10px;
-            max-width: 420px;
+            max-width: 720px;
         }
         #renderTimes div {
             padding: 5px;
@@ -33,26 +33,47 @@
         #rendererSelection {
             display: flex;
             align-items: center;
-            margin-left: 10px;
+            flex-wrap: wrap;
+            row-gap: 4px;
         }
         #rendererContainer {
             width: fit-content;
             display: flex;
-            align-items: center;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 10px;
             margin-top: 10px;
             border: 1px solid #ccc;
             padding: 10px;
             border-radius: 5px;
         }
+        #benchmarkControls {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+        }
         #rendererSelection label {
             margin-right: 10px;
         }
-        #iterationsInput {
-            width: 40px;
+        .benchmarkInput {
+            width: 52px;
             margin-left: 10px;
+        }
+        #iterationsInput {
+            margin-right: 10px;
+        }
+        .benchmarkControl {
+            margin-right: 10px;
+            white-space: nowrap;
         }
         #rerenderButton {
             margin-right: 10px;
+        }
+        #gpuMemoryTrackingLabel {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            white-space: nowrap;
         }
         #githubIcon {
             position: absolute;
@@ -66,52 +87,80 @@
         <img src="https://github.githubassets.com/images/modules/logos_page/GitHub-Mark.png" alt="GitHub" width="32" height="32">
     </a>
     <div id="rendererContainer">
-        <button id="rerenderButton">Run</button>
-        <label for="iterationsInput">#:</label>
-        <input type="number" id="iterationsInput" value="50" min="1">
+        <div id="benchmarkControls">
+            <button id="rerenderButton">Run</button>
+            <label class="benchmarkControl" for="scenarioSelect">
+                Scenario:
+                <select id="scenarioSelect">
+                    <option value="dynamic">Dynamic text update</option>
+                    <option value="zoom">High-quality zoom</option>
+                </select>
+            </label>
+            <label for="iterationsInput">#:</label>
+            <input class="benchmarkInput" type="number" id="iterationsInput" value="50" min="1">
+            <label class="benchmarkControl" for="baseFontSizeInput">
+                Base px:
+                <input class="benchmarkInput" type="number" id="baseFontSizeInput" value="10" min="4" max="96" disabled>
+            </label>
+            <label class="benchmarkControl" for="maxZoomInput">
+                Max zoom:
+                <input class="benchmarkInput" type="number" id="maxZoomInput" value="8" min="1" max="32" step="0.25" disabled>
+            </label>
+        </div>
         <div id="rendererSelection">
             <label>
                 <input type="radio" name="renderer" value="putImage" checked>
-                putImageData renderer
+                putImageData
             </label>
             <label>
                 <input type="radio" name="renderer" value="drawImage">
-                drawImage renderer
+                drawImage
             </label>
             <label>
                 <input type="radio" name="renderer" value="atlasDrawImage">
-                atlas drawImage renderer
+                atlas drawImage
             </label>
             <label>
                 <input type="radio" name="renderer" value="openType">
-                openType renderer
+                openType
             </label>
             <label>
                 <input type="radio" name="renderer" value="parallel">
-                parallel renderer
+                parallel
             </label>
             <label>
                 <input type="radio" name="renderer" value="webgl">
-                WebGL renderer
+                WebGL
             </label>
             <label>
                 <input type="radio" name="renderer" value="babylon">
-                babylon.js renderer
+                babylon.js
             </label>
             <label>
                 <input type="radio" name="renderer" value="babylonLite">
-                Babylon Lite Slug renderer
+                Babylon Lite Slug
             </label>
         </div>
 
     </div>
     <div id="renderTimes">
+        <div></div>
+        <div title="CPU-side rendering work and submission; does not wait for GPU completion">Average CPU time</div>
+        <div title="Requested GPU buffer and texture bytes; excludes the canvas surface and driver overhead">
+            <label id="gpuMemoryTrackingLabel">
+                Estimated GPU allocations
+                <input type="checkbox" id="gpuMemoryTracking" aria-label="Track estimated GPU allocations">
+            </label>
+        </div>
         <div>Current iteration:</div>
         <div id="currentIteration"></div>
+        <div>-</div>
         <div>fillText average time:</div>
         <div id="fillTextRenderTime"></div>
+        <div>-</div>
         <div>GlyphRenderer average time:</div>
         <div id="glyphRenderTime"></div>
+        <div id="gpuMemoryUsage">Disabled</div>
     </div>
     <div>FillTextRenderer</div>
     <canvas id="fillTextCanvas" width="2400" height="560"></canvas>

@@ -20,6 +20,10 @@ The UI enables selecting different glyph rendering methods:
 
 The renderers use OpenSans Regular at 10px where supported. The Babylon.js MSDF renderer uses Roboto at 10px because its font texture and metrics are pre-baked.
 
+The **Dynamic text update** scenario preserves the original changing-content benchmark. **High-quality zoom** keeps the 30x28 grid content fixed and measures increasing effective pixel sizes from **Base px** through **Max zoom**. It compares the Canvas2D `fillText` baseline with gl-text (a correctly sized bitmap atlas per zoom step) and Babylon Lite Slug (the same shaped curve data under a `TextLayer.scale` transform). Automatic previews render at Base px; Run performs the configured sweep. Timings cover CPU-side work and submission, not GPU completion.
+
+Enable **Track estimated GPU allocations** before running the WebGL or Babylon Lite renderer to report requested GPU buffer and texture bytes. The estimate excludes the canvas surface, driver allocations, and browser-managed overhead.
+
 Try the POC here:
 
 https://nhelfman.github.io/canvas2dText/
