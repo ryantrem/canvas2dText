@@ -12,6 +12,15 @@ const FILL_TEXT_FONT = `${DEFAULT_FONT_SIZE}px OpenSans, monospace`;
 const GPU_MEMORY_TRACKING_KEY = "gpu-memory-tracking";
 const ZOOM_SCENARIO = "zoom";
 const LOCALIZED_SCENARIO = "localized";
+// Same per-cell sweep as LOCALIZED_SCENARIO, but each edit also adds or removes a
+// trailing character so the cell's glyph count changes. Real spreadsheet edits do
+// this constantly; the fixed-length scenario never exercises that path.
+const LOCALIZED_VARIABLE_SCENARIO = "localizedVariable";
+// Same number of update calls as the sweep scenarios, but every edit targets one
+// cell. Separates cost-per-update from cost-per-changed-cell: a renderer whose
+// redraw is proportional to grid size rather than to what changed sees no benefit.
+const SINGLE_CELL_SCENARIO = "singleCell";
+const LENGTH_SUFFIX = "0";
 const ZOOM_CHARACTER = "A";
 const WARMUP_ITERATIONS = 10;
 const ZOOM_RENDERERS = new Set(["webgl", "babylonLite"]);
@@ -26,6 +35,14 @@ const TEXT_BASELINE = 12;
 const targetCanvases = new Map();
 let fillTextCtx;
 const localizedFillTextCells = new Array(CELL_COUNT);
+const localizedFillTextExpanded = new Array(CELL_COUNT).fill(false);
+const SINGLE_CELL_INDEX = Math.floor(CELL_COUNT / 2);
+
+function isLocalizedScenarioValue(scenario) {
+    return scenario === LOCALIZED_SCENARIO
+        || scenario === LOCALIZED_VARIABLE_SCENARIO
+        || scenario === SINGLE_CELL_SCENARIO;
+}
 
 // Add your JavaScript code here
 console.log("JavaScript file is linked successfully.");
@@ -106,8 +123,8 @@ function renderZoomGridWithWebGL(fontSize) {
     webglGridRenderer.renderZoomGrid(fontSize, ZOOM_CHARACTER);
 }
 
-function updateLocalizedCellWithWebGL(index) {
-    webglGridRenderer.updateLocalizedCell(index);
+function updateLocalizedCellWithWebGL(index, varyLength) {
+    webglGridRenderer.updateLocalizedCell(index, varyLength);
 }
 
 async function renderGridWithBabylon() {
@@ -124,8 +141,8 @@ function renderZoomGridWithBabylonLite(fontSize) {
     babylonLiteGridRenderer.renderZoomGrid(fontSize);
 }
 
-function updateLocalizedCellWithBabylonLite(index) {
-    babylonLiteGridRenderer.updateLocalizedCell(index);
+function updateLocalizedCellWithBabylonLite(index, varyLength) {
+    babylonLiteGridRenderer.updateLocalizedCell(index, varyLength);
 }
 
 function getFont(fontSize) {
@@ -186,6 +203,10 @@ function prepareLocalizedFillTextGrid() {
     clearFillTextRenderer();
     fillTextCtx.font = FILL_TEXT_FONT;
     fillTextCtx.fillStyle = "black";
+    localizedFillTextExpanded.fill(false);
+    localizedFillTextDirty.fill(false);
+    localizedFillTextDirtyList.length = 0;
+    localizedFillTextDrawScheduled = false;
     let index = 0;
     for (let row = 0; row < ROWS; row++) {
         for (let column = 0; column < COLUMNS; column++) {
@@ -196,13 +217,52 @@ function prepareLocalizedFillTextGrid() {
     }
 }
 
-function updateLocalizedFillTextCell(index) {
+// A cell update marks the cell dirty and does not draw. The sweep scenarios let a
+// burst of edits collapse into one redraw of the distinct dirty cells; the
+// single-cell scenario presents after every edit, because 840 sequential user
+// edits happen across 840 frames, not within one.
+const localizedFillTextDirty = new Array(CELL_COUNT).fill(false);
+const localizedFillTextDirtyList = [];
+let localizedFillTextDrawScheduled = false;
+
+function drawDirtyLocalizedFillTextCells() {
+    localizedFillTextDrawScheduled = false;
+    for (const index of localizedFillTextDirtyList) {
+        localizedFillTextDirty[index] = false;
+        const column = index % COLUMNS;
+        const row = Math.floor(index / COLUMNS);
+        fillTextCtx.clearRect(column * COLUMN_WIDTH, row * ROW_HEIGHT, COLUMN_WIDTH, ROW_HEIGHT);
+        drawLocalizedFillTextCell(index);
+    }
+    localizedFillTextDirtyList.length = 0;
+}
+
+function scheduleLocalizedFillTextDraw() {
+    if (localizedFillTextDrawScheduled) {
+        return;
+    }
+    localizedFillTextDrawScheduled = true;
+    queueMicrotask(() => {
+        if (localizedFillTextDrawScheduled) {
+            drawDirtyLocalizedFillTextCells();
+        }
+    });
+}
+
+function updateLocalizedFillTextCell(index, varyLength) {
     const current = localizedFillTextCells[index];
-    localizedFillTextCells[index] = `${nextLocalizedCharacter(current[0])}${current.slice(1)}`;
-    const column = index % COLUMNS;
-    const row = Math.floor(index / COLUMNS);
-    fillTextCtx.clearRect(column * COLUMN_WIDTH, row * ROW_HEIGHT, COLUMN_WIDTH, ROW_HEIGHT);
-    drawLocalizedFillTextCell(index);
+    let next = `${nextLocalizedCharacter(current[0])}${current.slice(1)}`;
+    if (varyLength) {
+        const expanded = !localizedFillTextExpanded[index];
+        localizedFillTextExpanded[index] = expanded;
+        next = expanded ? `${next}${LENGTH_SUFFIX}` : next.slice(0, -1);
+    }
+    localizedFillTextCells[index] = next;
+    if (!localizedFillTextDirty[index]) {
+        localizedFillTextDirty[index] = true;
+        localizedFillTextDirtyList.push(index);
+    }
+    scheduleLocalizedFillTextDraw();
 }
 
 function yieldToNextFrame() {
@@ -303,7 +363,7 @@ function updateGpuUploadUsage(selectedTest, trackingEnabled, averageBytes) {
 
 function updateInstanceUtilization(selectedTest, scenario) {
     const utilizationElem = document.getElementById("instanceUtilization");
-    if (selectedTest !== "babylonLite" || scenario !== LOCALIZED_SCENARIO) {
+    if (selectedTest !== "babylonLite" || !isLocalizedScenarioValue(scenario)) {
         utilizationElem.textContent = "N/A";
         return;
     }
@@ -332,9 +392,21 @@ function getZoomFontSize(iteration, iterations, baseFontSize, maxZoom) {
 // renderer one cell at a time. GPU renderers coalesce their own draw onto the
 // microtask queue, so a burst of updates collapses into a single frame. The
 // await in measureRenderTime drains that draw before the end timestamp is taken.
-function sweepLocalizedCells(updateCell) {
+function sweepLocalizedCells(updateCell, varyLength) {
     for (let index = 0; index < CELL_COUNT; index++) {
-        updateCell(index);
+        updateCell(index, varyLength);
+    }
+}
+
+// Models a user making CELL_COUNT edits to one cell over time. Each edit is its own
+// frame, so the driver drains the microtask queue between edits and lets each
+// renderer's own coalesced draw fire, exactly as it would between two keystrokes.
+// Coalescing all 840 edits into one frame would instead charge the renderers for
+// wildly different amounts of work.
+async function hammerSingleCell(updateCell) {
+    for (let i = 0; i < CELL_COUNT; i++) {
+        updateCell(SINGLE_CELL_INDEX, false);
+        await Promise.resolve();
     }
 }
 
@@ -345,7 +417,9 @@ async function renderTests(iterations, { preview = false } = {}) {
     const selectedTest = document.querySelector('input[name="renderer"]:checked').value;
     const scenario = document.getElementById("scenarioSelect").value;
     const isZoomScenario = scenario === ZOOM_SCENARIO;
-    const isLocalizedScenario = scenario === LOCALIZED_SCENARIO;
+    const isLocalizedScenario = isLocalizedScenarioValue(scenario);
+    const varyCellLength = scenario === LOCALIZED_VARIABLE_SCENARIO;
+    const isSingleCellScenario = scenario === SINGLE_CELL_SCENARIO;
     if (isZoomScenario && !ZOOM_RENDERERS.has(selectedTest)) {
         throw new Error(`Renderer ${selectedTest} does not support the high-quality zoom scenario`);
     }
@@ -460,10 +534,14 @@ async function renderTests(iterations, { preview = false } = {}) {
     const fillTextRenderFunction = isZoomScenario
         ? renderZoomGridWithFillText
         : isLocalizedScenario
-            ? () => sweepLocalizedCells(updateLocalizedFillTextCell)
+            ? isSingleCellScenario
+                ? () => hammerSingleCell(updateLocalizedFillTextCell)
+                : () => sweepLocalizedCells(updateLocalizedFillTextCell, varyCellLength)
             : renderGridWithFillText;
     const glyphRenderFunction = isLocalizedScenario
-        ? () => sweepLocalizedCells(renderFunction)
+        ? isSingleCellScenario
+            ? () => hammerSingleCell(renderFunction)
+            : () => sweepLocalizedCells(renderFunction, varyCellLength)
         : renderFunction;
     const fillTextClearFunction = isLocalizedScenario ? () => {} : clearFillTextRenderer;
     const getStepValue = (iteration) => {

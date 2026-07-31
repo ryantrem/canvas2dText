@@ -4,7 +4,19 @@
 
 import { trackNextWebGpuDevice } from "./gpuMemoryTracker.js";
 
-const BABYLON_LITE_URL = "https://cdn.jsdelivr.net/npm/@babylonjs/lite@1.11.0/dist/index.js";
+const BABYLON_LITE_CDN_URL = "https://cdn.jsdelivr.net/npm/@babylonjs/lite@1.11.0/dist/index.js";
+// A local Babylon Lite build can be dropped in vendor/babylon-lite/ and selected with
+// ?lite=local, which keeps the published page on the CDN build while allowing engine
+// changes to be benchmarked against it. ?lite=<url> loads an arbitrary build.
+const BABYLON_LITE_LOCAL_URL = new URL("./vendor/babylon-lite/index.js", import.meta.url).href;
+
+function resolveBabylonLiteUrl() {
+    const requested = new URLSearchParams(globalThis.location?.search ?? "").get("lite");
+    if (!requested || requested === "cdn") {
+        return BABYLON_LITE_CDN_URL;
+    }
+    return requested === "local" ? BABYLON_LITE_LOCAL_URL : requested;
+}
 const SUPPORTED_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
 const COLUMNS = 30;
@@ -14,6 +26,9 @@ const COLUMN_WIDTH = 80;
 const ROW_HEIGHT = 20;
 const TEXT_BASELINE = 12;
 const ZOOM_CHARACTER = "A";
+// Character appended to a cell in the variable-length scenario. Must match the
+// suffix the fillText and gl-text renderers append so all three draw the same text.
+const LENGTH_SUFFIX = "0";
 
 let initPromise;
 let state;
@@ -214,11 +229,37 @@ function nextLocalizedCharacter(char) {
     return SUPPORTED_CHARACTERS[(SUPPORTED_CHARACTERS.indexOf(char) + 1) % SUPPORTED_CHARACTERS.length];
 }
 
+// Digits are tabular in OpenSans, so any two-digit row gives the exact advance
+// used when appending a digit to a cell.
+function measureDigitAdvance(baseRun, cells) {
+    for (const cell of cells) {
+        if (cell.row >= 10) {
+            return baseRun.glyphs[cell.end - 1].x - baseRun.glyphs[cell.end - 2].x;
+        }
+    }
+    throw new Error("Babylon Lite Slug renderer could not measure a digit advance");
+}
+
+// Grows or shrinks the run by one glyph, which is what a spreadsheet edit does
+// whenever the new cell text is not the same length as the old text. Must run
+// after mutateCellRunForCharacter so the trailing glyph is derived from an
+// already-correct base layout.
+function setCellRunExpanded(run, expanded, digitAdvance, suffixGlyphId) {
+    const glyphs = run.glyphs;
+    if (!expanded) {
+        return;
+    }
+    const last = glyphs[glyphs.length - 1];
+    glyphs.push({ ...last, glyphId: suffixGlyphId, x: last.x + digitAdvance });
+}
+
 async function initialize(canvas, fontUrl, fontSize, color, options) {
     if (!navigator.gpu) {
         throw new Error("Babylon Lite Slug renderer requires WebGPU");
     }
-    const lite = await import(BABYLON_LITE_URL);
+    const liteUrl = resolveBabylonLiteUrl();
+    console.log(`Babylon Lite source: ${liteUrl}`);
+    const lite = await import(liteUrl);
     const gpuMemoryTracker = options.trackGpuMemory ? trackNextWebGpuDevice() : undefined;
     let engine;
     try {
@@ -268,6 +309,9 @@ async function initialize(canvas, fontUrl, fontSize, color, options) {
         currentCharacter: ZOOM_CHARACTER,
         localizedCharacters: new Array(CELL_COUNT).fill(ZOOM_CHARACTER),
         localizedCells,
+        localizedExpanded: new Array(CELL_COUNT).fill(false),
+        digitAdvance: measureDigitAdvance(baseRun, cells),
+        suffixGlyphId: characterTemplates.get(LENGTH_SUFFIX).characterGlyphId,
         localizedFrameScheduled: false,
         representation: "dynamic",
     };
@@ -346,6 +390,7 @@ function prepareLocalizedGrid() {
         runs,
     });
     state.localizedCharacters.fill(ZOOM_CHARACTER);
+    state.localizedExpanded.fill(false);
     state.representation = "localized";
     state.localizedFrameScheduled = false;
     layer.scale = 1;
@@ -371,7 +416,7 @@ function scheduleLocalizedFrame() {
     });
 }
 
-function updateLocalizedCell(index) {
+function updateLocalizedCell(index, varyLength = false) {
     if (!state || state.representation !== "localized") {
         throw new Error("Babylon Lite Slug localized grid was not prepared");
     }
@@ -382,9 +427,12 @@ function updateLocalizedCell(index) {
     const {
         baseRun,
         characterTemplates,
+        digitAdvance,
         lite,
         localizedCells,
         localizedCharacters,
+        localizedExpanded,
+        suffixGlyphId,
         textData,
     } = state;
     const nextCharacter = nextLocalizedCharacter(localizedCharacters[index]);
@@ -392,12 +440,24 @@ function updateLocalizedCell(index) {
     // so runs[index] stays stable for the whole scenario.
     const run = textData.runs[index];
 
+    // Drop any previously appended glyph so mutateCellRunForCharacter sees the
+    // base-length run it expects.
+    if (localizedExpanded[index]) {
+        run.glyphs.pop();
+    }
     mutateCellRunForCharacter(
         run,
         baseRun,
         localizedCells[index],
         characterTemplates.get(nextCharacter),
     );
+    if (varyLength) {
+        const expanded = !localizedExpanded[index];
+        localizedExpanded[index] = expanded;
+        setCellRunExpanded(run, expanded, digitAdvance, suffixGlyphId);
+    } else {
+        localizedExpanded[index] = false;
+    }
     lite.updateTextData(textData, {
         update: "replaceRun",
         previous: index,

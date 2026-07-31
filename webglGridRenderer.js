@@ -14,6 +14,8 @@ const COLUMN_WIDTH = 80;
 const ROW_HEIGHT = 20;
 
 const localizedCells = new Array(COLUMNS * ROWS);
+const localizedExpanded = new Array(COLUMNS * ROWS).fill(false);
+const LENGTH_SUFFIX = "0";
 const localizedPositions = new Array(COLUMNS * ROWS);
 let localizedDrawScheduled = false;
 
@@ -69,6 +71,7 @@ function nextLocalizedCharacter(char) {
 
 function prepareLocalizedGrid() {
     let index = 0;
+    localizedExpanded.fill(false);
     for (let row = 0; row < ROWS; row++) {
         for (let column = 0; column < COLUMNS; column++) {
             localizedCells[index] = `${LOCALIZED_CHARACTERS[0]}: ${column}_${row}`;
@@ -110,12 +113,18 @@ function scheduleLocalizedDraw() {
     });
 }
 
-function updateLocalizedCell(index) {
+function updateLocalizedCell(index, varyLength = false) {
     if (index < 0 || index >= COLUMNS * ROWS) {
         throw new Error("Localized cell index is outside the grid");
     }
     const current = localizedCells[index];
-    localizedCells[index] = `${nextLocalizedCharacter(current[0])}${current.slice(1)}`;
+    let next = `${nextLocalizedCharacter(current[0])}${current.slice(1)}`;
+    if (varyLength) {
+        const expanded = !localizedExpanded[index];
+        localizedExpanded[index] = expanded;
+        next = expanded ? `${next}${LENGTH_SUFFIX}` : next.slice(0, -1);
+    }
+    localizedCells[index] = next;
     scheduleLocalizedDraw();
 }
 

@@ -1,0 +1,6 @@
+# Local Babylon Lite build used by ?lite=local, produced by
+# `pnpm --filter babylon-lite build` in the Babylon Lite repo.
+vendor/
+
+# playwright-cli run artifacts
+.playwright-cli/
