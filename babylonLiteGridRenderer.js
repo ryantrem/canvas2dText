@@ -1,6 +1,7 @@
 // Render the grid with Babylon Lite's standalone Slug TextRenderer.
-// The published browser bundle includes TextShaper, glyph extraction, and the
-// WebGPU renderer, so this demo does not need a package manager or bundler.
+// The published browser bundle includes TextShaper, glyph extraction, and the WebGPU
+// renderer, so the default CDN path needs no package manager or bundler. ?lite=bundle
+// instead loads the tree-shaken rollup build, which is what `npm run build` produces.
 
 import { trackNextWebGpuDevice } from "./gpuMemoryTracker.js";
 
@@ -9,13 +10,22 @@ const BABYLON_LITE_CDN_URL = "https://cdn.jsdelivr.net/npm/@babylonjs/lite@1.11.
 // ?lite=local, which keeps the published page on the CDN build while allowing engine
 // changes to be benchmarked against it. ?lite=<url> loads an arbitrary build.
 const BABYLON_LITE_LOCAL_URL = new URL("./vendor/babylon-lite/index.js", import.meta.url).href;
+// ?lite=bundle loads the rollup output built by `npm run build`, which tree-shakes the
+// npm package down to the exports this renderer calls and splits it into a Babylon Lite
+// chunk and a text-shaper chunk. Unlike the CDN and vendor builds it is not the whole
+// engine, so it shows what shipping Babylon Lite for text rendering actually costs.
+// See rollup.config.js.
+const BABYLON_LITE_BUNDLE_URL = new URL("./dist/bundle.js", import.meta.url).href;
 
 function resolveBabylonLiteUrl() {
     const requested = new URLSearchParams(globalThis.location?.search ?? "").get("lite");
     if (!requested || requested === "cdn") {
         return BABYLON_LITE_CDN_URL;
     }
-    return requested === "local" ? BABYLON_LITE_LOCAL_URL : requested;
+    if (requested === "local") {
+        return BABYLON_LITE_LOCAL_URL;
+    }
+    return requested === "bundle" ? BABYLON_LITE_BUNDLE_URL : requested;
 }
 const SUPPORTED_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 

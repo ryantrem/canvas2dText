@@ -34,6 +34,21 @@ The panel beside the controls explains what the selected scenario measures, and 
 
 The Babylon Lite renderer loads the published `@babylonjs/lite` bundle from jsDelivr by default. To benchmark an engine change, build the dist in a Babylon Lite checkout with `pnpm --filter babylon-lite build`, copy `packages/babylon-lite/build/dist/index.js` (and its `.map`) to `vendor/babylon-lite/`, then load the page with `?lite=local`. `?lite=cdn` forces the published build and `?lite=<url>` loads an arbitrary one, so the same page can A/B two engine builds. `vendor/` is gitignored, which keeps the published page on the CDN build.
 
+## Bundle cost
+
+The CDN and `vendor/` builds are Babylon Lite's prebundled `dist/index.js`, which carries the whole engine and is therefore useless for judging what text rendering costs to ship. `npm run build` answers that instead: rollup consumes the npm package's unbundled ESM (`lib/`), tree-shakes it against the nine exports `babylonLiteBundleEntry.js` names, minifies with terser, and splits the result into two chunks. `dist/bundle.js` is a re-export facade with no app code in it, so the chunk sizes are attributable entirely to Babylon Lite.
+
+| chunk | raw | gzip | brotli |
+| --- | --- | --- | --- |
+| `shape-builder.js` — vendored `text-shaper` | 674.0 KiB | 136.9 KiB | 112.1 KiB |
+| `babylon-lite.js` — Lite's own engine and text code | 29.8 KiB | 10.9 KiB | 9.7 KiB |
+| `bundle.js` — entry facade | 253 B | 166 B | 141 B |
+| *(for reference)* prebundled `dist/index.js` that `?lite=cdn` loads | 4.44 MiB | | |
+
+The split is the interesting part. Babylon Lite's own contribution is about 30 KiB, while **96% of the bundle is `text-shaper`**, the third-party glyph shaping and outline library vendored into the package. Tree-shaking still pays off — 4.44 MiB down to 704 KiB — but the floor is set by the shaper, not by Lite. Babylon Lite is structured with that in mind: `glyph-extraction` is a separate module specifically so an application that shapes text elsewhere, or ships pre-extracted outlines, can keep `text-shaper` out of its bundle entirely and pay closer to the 30 KiB figure.
+
+Load the page with `?lite=bundle` to run the benchmark against this build. It renders identically to the CDN build and measures the same across all five scenarios, so it is a drop-in substitute rather than a reduced-functionality one. `dist/` and `node_modules/` are gitignored, so `?lite=bundle` is a local mode and the published page stays on the CDN build.
+
 Try the POC here:
 
 https://nhelfman.github.io/canvas2dText/
