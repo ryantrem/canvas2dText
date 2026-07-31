@@ -20,7 +20,7 @@
         }
         #renderTimes {
             display: grid;
-            grid-template-columns: max-content repeat(4, auto);
+            grid-template-columns: max-content repeat(3, auto);
             gap: 1px;
             margin-top: 10px;
             margin-bottom: 10px;
@@ -156,22 +156,18 @@
         <div title="CPU-side rendering work and submission; does not wait for GPU completion">Average CPU time</div>
         <div title="Requested GPU buffer and texture bytes; excludes the canvas surface and driver overhead">GPU allocations</div>
         <div title="Average bytes passed to tracked GPU buffer and texture upload APIs during measured renderer iterations">GPU upload / frame</div>
-        <div title="Live Babylon Lite glyph slots divided by reserved TextData slots">Instance utilization</div>
         <div>Current iteration:</div>
         <div id="currentIteration"></div>
-        <div>-</div>
         <div>-</div>
         <div>-</div>
         <div>fillText average time:</div>
         <div id="fillTextRenderTime"></div>
         <div>N/A</div>
         <div>N/A</div>
-        <div>N/A</div>
         <div>GlyphRenderer average time:</div>
         <div id="glyphRenderTime"></div>
         <div id="gpuMemoryUsage">Disabled</div>
         <div id="gpuUploadPerFrame">Disabled</div>
-        <div id="instanceUtilization">N/A</div>
     </div>
     <div>FillTextRenderer</div>
     <canvas id="fillTextCanvas" width="2400" height="560"></canvas>

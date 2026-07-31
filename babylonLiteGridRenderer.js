@@ -493,23 +493,6 @@ function getUploadedGpuBytes() {
     return state?.gpuMemoryTracker?.getUploadedBytes();
 }
 
-function getLocalizedInstanceUtilization() {
-    if (!state || state.representation !== "localized") {
-        return undefined;
-    }
-    const liveSlots = state.textData.runs.reduce((total, run) => total + run.glyphs.length, 0);
-    // Babylon Lite 1.11 has no public reserved-slot accessor. Keep the
-    // version-sensitive TextData field isolated in this demo adapter.
-    const reservedSlots = state.textData._instanceCount;
-    return {
-        liveSlots,
-        reservedSlots,
-        percent: reservedSlots === 0 ? 0 : liveSlots / reservedSlots * 100,
-        runCount: state.textData.runs.length,
-        drawCalls: state.engine.drawCallCount,
-    };
-}
-
 export default {
     init,
     prepareDynamicGrid,
@@ -520,5 +503,4 @@ export default {
     renderZoomGrid,
     getEstimatedGpuBytes,
     getUploadedGpuBytes,
-    getLocalizedInstanceUtilization,
 };

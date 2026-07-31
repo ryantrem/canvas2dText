@@ -361,18 +361,6 @@ function updateGpuUploadUsage(selectedTest, trackingEnabled, averageBytes) {
     }
 }
 
-function updateInstanceUtilization(selectedTest, scenario) {
-    const utilizationElem = document.getElementById("instanceUtilization");
-    if (selectedTest !== "babylonLite" || !isLocalizedScenarioValue(scenario)) {
-        utilizationElem.textContent = "N/A";
-        return;
-    }
-    const utilization = babylonLiteGridRenderer.getLocalizedInstanceUtilization();
-    utilizationElem.textContent = utilization
-        ? `${utilization.liveSlots} / ${utilization.reservedSlots} (${utilization.percent.toFixed(1)}%)`
-        : "Measuring...";
-}
-
 let abortController = new AbortController();
 
 function getPositiveNumber(inputId, fallback) {
@@ -443,7 +431,6 @@ async function renderTests(iterations, { preview = false } = {}) {
     initFillTextRenderer(fillTextCanvas, baseFontSize);
     updateGpuMemoryUsage(selectedTest, trackGpuMemory);
     updateGpuUploadUsage(selectedTest, trackGpuMemory);
-    updateInstanceUtilization(selectedTest, scenario);
 
     if (selectedTest !== "babylonLite" && selectedTest !== "webgl") {
         putImageGlyphRenderer.init(canvas, FILL_TEXT_FONT, "black");
@@ -555,7 +542,6 @@ async function renderTests(iterations, { preview = false } = {}) {
 
     if (isLocalizedScenario) {
         prepareLocalizedFillTextGrid();
-        updateInstanceUtilization(selectedTest, scenario);
     }
 
     // warmup iterations
@@ -580,7 +566,6 @@ async function renderTests(iterations, { preview = false } = {}) {
         prepareLocalizedFillTextGrid();
     }
     updateGpuMemoryUsage(selectedTest, trackGpuMemory);
-    updateInstanceUtilization(selectedTest, scenario);
 
     const uploadStart = getUploadedGpuBytes(selectedTest);
     for (let i = 0; i < iterations; i++) {
@@ -603,7 +588,6 @@ async function renderTests(iterations, { preview = false } = {}) {
             ? undefined
             : (uploadedBytes - uploadStart) / (i + 1);
         updateGpuUploadUsage(selectedTest, trackGpuMemory, averageUpload);
-        updateInstanceUtilization(selectedTest, scenario);
         updateAverageTimes(glyphRenderTimes, fillTextRenderTimes, i + 1, iterations);
     }
 
