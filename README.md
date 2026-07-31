@@ -34,6 +34,12 @@ The panel beside the controls explains what the selected scenario measures, and 
 
 The Babylon Lite renderer loads the published `@babylonjs/lite` bundle from jsDelivr by default. To benchmark an engine change, build the dist in a Babylon Lite checkout with `pnpm --filter babylon-lite build`, copy `packages/babylon-lite/build/dist/index.js` (and its `.map`) to `vendor/babylon-lite/`, then load the page with `?lite=local`. `?lite=cdn` forces the published build and `?lite=<url>` loads an arbitrary one, so the same page can A/B two engine builds. `vendor/` is gitignored, which keeps the published page on the CDN build.
 
+## Running locally
+
+The page needs to be served over HTTP rather than opened from disk, and `serve.json` sets the COOP/COEP headers that cross-origin isolation, and therefore the GPU memory metrics, depend on.
+
+`npm start` runs `server.js`, which reads those headers from `serve.json` and compresses responses with brotli quality 11 and gzip level 9. That matters for the bundle numbers below: `npx serve` also compresses, but it goes through the `compression` middleware, which pins brotli to quality 4 with no way to override it. On the `shape-builder.js` chunk that costs 46 KiB, and it is bad enough that its brotli output is *larger* than its own gzip output, which inverts the comparison. Serving at production quality instead means the transfer sizes in the browser's network panel match the table below. Compression settings do not affect render timings, so the choice of server only changes what the network panel reports.
+
 ## Bundle cost
 
 The CDN and `vendor/` builds are Babylon Lite's prebundled `dist/index.js`, which carries the whole engine and is therefore useless for judging what text rendering costs to ship. `npm run build` answers that instead: rollup consumes the npm package's unbundled ESM (`lib/`), tree-shakes it against the nine exports `babylonLiteBundleEntry.js` names, minifies with terser, and splits the result into two chunks. `dist/bundle.js` is a re-export facade with no app code in it, so the chunk sizes are attributable entirely to Babylon Lite.

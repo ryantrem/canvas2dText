@@ -5,7 +5,8 @@
     "type": "module",
     "description": "Benchmark comparing Canvas2D fillText with WebGL and Babylon Lite text rendering",
     "scripts": {
-        "build": "rollup -c"
+        "build": "rollup -c",
+        "start": "node server.js"
     },
     "dependencies": {
         "@babylonjs/lite": "1.11.0"
