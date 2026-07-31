@@ -30,6 +30,8 @@ The **Dynamic text update** scenario preserves the original whole-grid changing-
 
 Enable **GPU metrics** before running the WebGL or Babylon Lite renderer to report estimated allocations and average bytes uploaded per measured renderer frame; initialization and warmups are excluded from the upload average. Estimates exclude the canvas surface, driver allocations, and browser-managed overhead. Timings cover CPU-side update and submission, not GPU completion.
 
+The panel beside the controls explains what the selected scenario measures, and for the gl-text and Babylon Lite renderers it also summarizes how that renderer behaves in that scenario and how it compares with the `fillText` baseline.
+
 The Babylon Lite renderer loads the published `@babylonjs/lite` bundle from jsDelivr by default. To benchmark an engine change, build the dist in a Babylon Lite checkout with `pnpm --filter babylon-lite build`, copy `packages/babylon-lite/build/dist/index.js` (and its `.map`) to `vendor/babylon-lite/`, then load the page with `?lite=local`. `?lite=cdn` forces the published build and `?lite=<url>` loads an arbitrary one, so the same page can A/B two engine builds. `vendor/` is gitignored, which keeps the published page on the CDN build.
 
 Try the POC here:

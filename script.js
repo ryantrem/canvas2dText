@@ -44,6 +44,189 @@ function isLocalizedScenarioValue(scenario) {
         || scenario === SINGLE_CELL_SCENARIO;
 }
 
+const SCENARIO_INFO = {
+    [ZOOM_SCENARIO]: {
+        title: "High-quality zoom",
+        body: `Keeps the grid content fixed and re-renders it at growing pixel sizes, from Base px up to
+            Max zoom. Measures what it costs to stay sharp while scaling: a renderer has to either
+            re-rasterize glyphs for every new size or draw from resolution-independent outlines.`,
+    },
+    dynamic: {
+        title: "Dynamic text update",
+        body: `Rewrites the content of all ${CELL_COUNT} cells and redraws the whole grid each iteration.
+            Every renderer is free to batch, so this measures raw whole-grid throughput: the cost of
+            turning ${CELL_COUNT} changed cells into a single frame.`,
+    },
+    [LOCALIZED_SCENARIO]: {
+        title: "Localized cell updates",
+        body: `Sweeps the grid left to right, top to bottom, changing one character in every cell and
+            handing the renderer one cell at a time. Cell text length never changes. Each renderer
+            coalesces its own draw, so the whole sweep collapses into one frame, and the number
+            reflects incremental update cost rather than draw cost.`,
+    },
+    [LOCALIZED_VARIABLE_SCENARIO]: {
+        title: "Localized cell updates (variable length)",
+        body: `The same sweep, except every edit also appends or removes a trailing character, so the
+            cell's glyph count changes each time. Fixed-length edits can be overwritten in place;
+            length changes force the renderer to grow or shrink that cell's storage, which is what
+            actually happens as a user types.`,
+    },
+    [SINGLE_CELL_SCENARIO]: {
+        title: "Single cell updates",
+        body: `The same number of edits as a full sweep (${CELL_COUNT}), but all of them hit one cell,
+            and each edit is presented on its own frame: one keystroke, one frame. This separates
+            cost-per-edit from cost-per-changed-cell and exposes fixed per-frame cost, which the
+            batched scenarios hide.`,
+    },
+};
+
+const RENDERER_INFO = {
+    webgl: {
+        title: "WebGL (gl-text)",
+        scenarios: {
+            dynamic: {
+                points: [
+                    `One bitmap glyph atlas is rasterized for the 10px font, and all ${CELL_COUNT} cells
+                        are drawn in a single pass.`,
+                    `Each iteration re-flattens the full text and position arrays and re-uploads them,
+                        which is honest work here because every cell really did change.`,
+                ],
+                compare: `Faster. fillText pays a Canvas2D call per cell, while gl-text pays one upload
+                    plus one draw. Whole-grid rewrites are gl-text's best case.`,
+            },
+            [ZOOM_SCENARIO]: {
+                points: [
+                    `Atlases are keyed by the effective CSS font, so each zoom step rasterizes and uploads
+                        a freshly resolved atlas instead of stretching the 10px one. Quality stays high.`,
+                    `That re-rasterization dominates the cost and repeats at every step of the sweep.`,
+                ],
+                compare: `Slower. Canvas2D also rasterizes at the new size, but it does so through the
+                    browser's internal glyph cache with no texture to build and upload.`,
+            },
+            [LOCALIZED_SCENARIO]: {
+                points: [
+                    `The sweep coalesces into one frame, so gl-text does ${CELL_COUNT} cheap string writes
+                        followed by a single repack.`,
+                    `That repack re-flattens and re-uploads all ${CELL_COUNT} cells, so its cost tracks
+                        grid size rather than how much actually changed.`,
+                ],
+                compare: `Faster. fillText redraws only the changed cell rectangles, but there are
+                    ${CELL_COUNT} of them, and one bulk upload still wins at this batch size.`,
+            },
+            [LOCALIZED_VARIABLE_SCENARIO]: {
+                points: [
+                    `Cell text is just a JavaScript string, so growing or shrinking it costs nothing
+                        extra: gl-text rebuilds every cell either way.`,
+                    `This is the one scenario where "rebuild everything" is an advantage, because
+                        length changes need no special path.`,
+                ],
+                compare: `Faster, and by a wider margin than the fixed-length sweep, because fillText has
+                    to clear and redraw a wider rectangle whenever a cell grows.`,
+            },
+            [SINGLE_CELL_SCENARIO]: {
+                points: [
+                    `All ${CELL_COUNT} cells are still re-flattened and re-uploaded, but now on every one
+                        of the ${CELL_COUNT} frames.`,
+                    `Cost scales with grid size multiplied by frame count, so the work is roughly
+                        ${CELL_COUNT}x what the edits actually required.`,
+                ],
+                compare: `Dramatically slower, by far the worst result in the benchmark. fillText touches
+                    only the one changed cell rectangle per frame, which is exactly what this scenario
+                    rewards.`,
+            },
+        },
+    },
+    babylonLite: {
+        title: "Babylon Lite Slug",
+        scenarios: {
+            dynamic: {
+                points: [
+                    `Text is shaped once into glyph runs; the grid is a single GlyphRun that is replaced
+                        per iteration and drawn from a pre-recorded render bundle.`,
+                    `The Slug shader evaluates glyph outlines directly, so there is no atlas and no
+                        rasterization step at all.`,
+                ],
+                compare: `Faster, roughly 2x. fillText pays per cell, while Lite pays one run rebuild plus
+                    one GPU submission.`,
+            },
+            [ZOOM_SCENARIO]: {
+                points: [
+                    `The same shaped curve data is reused at every zoom step under a TextLayer.scale
+                        transform. Nothing is re-shaped, re-rasterized or re-uploaded.`,
+                    `Because outlines are evaluated analytically in the shader, text stays sharp at any
+                        scale and zooming is close to free.`,
+                ],
+                compare: `Fastest result in this scenario. Canvas2D has to rasterize glyphs again at each
+                    new size, whereas Lite only changes a transform.`,
+            },
+            [LOCALIZED_SCENARIO]: {
+                points: [
+                    `The grid is ${CELL_COUNT} independently editable GlyphRuns sharing one TextData,
+                        layer, instance buffer and draw group.`,
+                    `An edit mutates the glyphs of the run TextData already holds and hands the same
+                        reference back, so nothing is allocated per update and only the changed cell's
+                        instance data is uploaded.`,
+                ],
+                compare: `Faster, roughly 2x. Both sides are genuinely incremental here, since fillText
+                    also redraws only the changed cell rectangle, so the gap reflects update cost rather
+                    than redraw scope.`,
+            },
+            [LOCALIZED_VARIABLE_SCENARIO]: {
+                points: [
+                    `A changed glyph count means the run can no longer be overwritten in place: the
+                        cell's storage has to grow or shrink and slot bookkeeping runs.`,
+                    `This is Lite's weakest sweep; expect it to lose ground relative to the fixed-length
+                        sweep, where edits land in place.`,
+                ],
+                compare: `The closest race of the sweep scenarios. The gap is set by the grow and shrink
+                    path, not by drawing.`,
+            },
+            [SINGLE_CELL_SCENARIO]: {
+                points: [
+                    `Lite presents a real WebGPU frame per edit: acquire the swapchain texture, encode,
+                        submit. That fixed cost of roughly 8 microseconds is paid ${CELL_COUNT} times no
+                        matter how little changed.`,
+                    `Each frame uploads only about 500 bytes, the edited cell's glyphs, so data volume is
+                        negligible. The cost is the submission itself, which already sits at the WebGPU
+                        floor.`,
+                ],
+                compare: `Slower, and this is the only scenario where fillText wins. Canvas2D never
+                    presents, since the browser composites once per real frame, so fillText's cost scales
+                    with cells changed while Lite's scales with frames presented. The crossover is near
+                    8 changed cells per frame.`,
+            },
+        },
+    },
+};
+
+function collapseInfoText(text) {
+    return text.replace(/\s+/g, " ").trim();
+}
+
+function updateInfoPanel() {
+    const scenario = document.getElementById("scenarioSelect").value;
+    const renderer = document.querySelector('input[name="renderer"]:checked').value;
+    const scenarioInfo = SCENARIO_INFO[scenario];
+    document.getElementById("scenarioInfoTitle").textContent = scenarioInfo?.title ?? "";
+    document.getElementById("scenarioInfoBody").textContent = collapseInfoText(scenarioInfo?.body ?? "");
+
+    const section = document.getElementById("rendererInfoSection");
+    const rendererInfo = RENDERER_INFO[renderer];
+    const details = rendererInfo?.scenarios[scenario];
+    section.hidden = !details;
+    if (!details) {
+        return;
+    }
+    document.getElementById("rendererInfoTitle").textContent = rendererInfo.title;
+    const points = document.getElementById("rendererInfoPoints");
+    points.replaceChildren(...details.points.map((point) => {
+        const item = document.createElement("li");
+        item.textContent = collapseInfoText(point);
+        return item;
+    }));
+    document.getElementById("rendererInfoCompare").textContent = collapseInfoText(details.compare);
+}
+
 // Add your JavaScript code here
 console.log("JavaScript file is linked successfully.");
 
@@ -621,6 +804,7 @@ window.addEventListener('load', function() {
     const rendererInputs = Array.from(document.querySelectorAll('input[name="renderer"]'));
     const updateSelectedRenderer = (value) => {
         document.getElementById('selectedRenderer').textContent = value;
+        updateInfoPanel();
     };
     const updateScenarioControls = () => {
         const isZoomScenario = scenarioSelect.value === ZOOM_SCENARIO;
@@ -638,6 +822,7 @@ window.addEventListener('load', function() {
             webGlInput.checked = true;
             updateSelectedRenderer(webGlInput.value);
         }
+        updateInfoPanel();
     };
 
     scenarioSelect.addEventListener("change", () => {

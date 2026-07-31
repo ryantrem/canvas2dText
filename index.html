@@ -80,12 +80,68 @@
             top: 10px;
             right: 10px;
         }
+        #topSection {
+            display: flex;
+            align-items: stretch;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+        #topLeft {
+            flex: 0 0 auto;
+            display: flex;
+            flex-direction: column;
+        }
+        #infoPanel {
+            flex: 1 1 380px;
+            min-width: 340px;
+            max-width: 1180px;
+            box-sizing: border-box;
+            margin: 10px 44px 10px 0;
+            padding: 10px 14px;
+            border: 1px solid #ccc;
+            border-radius: 5px;
+            background: #fafafa;
+            font-size: 13px;
+            line-height: 1.45;
+        }
+        #infoPanel h2 {
+            margin: 0 0 4px;
+            font-size: 11px;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: #777;
+        }
+        #infoPanel p {
+            margin: 0;
+        }
+        #infoPanel ul {
+            margin: 0 0 8px;
+            padding-left: 18px;
+        }
+        #infoPanel li {
+            margin-bottom: 4px;
+        }
+        .infoTitle {
+            font-weight: bold;
+            margin-bottom: 3px;
+        }
+        .infoCompare {
+            border-left: 3px solid #bbb;
+            padding-left: 8px;
+        }
+        #rendererInfoSection {
+            margin-top: 12px;
+            padding-top: 10px;
+            border-top: 1px solid #e0e0e0;
+        }
     </style>
 </head>
 <body>
     <a id="githubIcon" href="https://github.com/nhelfman/canvas2dText" target="_blank">
         <img src="https://github.githubassets.com/images/modules/logos_page/GitHub-Mark.png" alt="GitHub" width="32" height="32">
     </a>
+    <div id="topSection">
+    <div id="topLeft">
     <div id="rendererContainer">
         <div id="benchmarkControls">
             <button id="rerenderButton">Run</button>
@@ -168,6 +224,21 @@
         <div id="glyphRenderTime"></div>
         <div id="gpuMemoryUsage">Disabled</div>
         <div id="gpuUploadPerFrame">Disabled</div>
+    </div>
+    </div>
+    <aside id="infoPanel">
+        <div id="scenarioInfoSection">
+            <h2>Scenario</h2>
+            <div class="infoTitle" id="scenarioInfoTitle"></div>
+            <p id="scenarioInfoBody"></p>
+        </div>
+        <div id="rendererInfoSection" hidden>
+            <h2>Renderer</h2>
+            <div class="infoTitle" id="rendererInfoTitle"></div>
+            <ul id="rendererInfoPoints"></ul>
+            <div class="infoCompare"><strong>vs fillText:</strong> <span id="rendererInfoCompare"></span></div>
+        </div>
+    </aside>
     </div>
     <div>FillTextRenderer</div>
     <canvas id="fillTextCanvas" width="2400" height="560"></canvas>
