@@ -96,9 +96,10 @@ const RENDERER_INFO = {
             },
             [ZOOM_SCENARIO]: {
                 points: [
-                    `Atlases are keyed by the effective CSS font, so each zoom step rasterizes and uploads
-                        a freshly resolved atlas instead of stretching the 10px one. Quality stays high.`,
-                    `That re-rasterization dominates the cost and repeats at every step of the sweep.`,
+                    `Each zoom step rasterizes and uploads a freshly resolved atlas keyed by the CSS
+                        font instead of stretching the 10px one, so quality stays high.`,
+                    `But every size keeps its own atlas, so GPU allocations grow through the sweep:
+                        roughly 14 MiB at the default 8x, about 20x Babylon Lite.`,
                 ],
                 compare: `Slower. Canvas2D also rasterizes at the new size, but it does so through the
                     browser's internal glyph cache with no texture to build and upload.`,
@@ -153,8 +154,8 @@ const RENDERER_INFO = {
                 points: [
                     `The same shaped curve data is reused at every zoom step under a TextLayer.scale
                         transform. Nothing is re-shaped, re-rasterized or re-uploaded.`,
-                    `Because outlines are evaluated analytically in the shader, text stays sharp at any
-                        scale and zooming is close to free.`,
+                    `Outlines are evaluated analytically in the shader, so text stays sharp at any scale
+                        and GPU allocations stay flat (~672 KiB) at any font size.`,
                 ],
                 compare: `Fastest result in this scenario. Canvas2D has to rasterize glyphs again at each
                     new size, whereas Lite only changes a transform.`,
