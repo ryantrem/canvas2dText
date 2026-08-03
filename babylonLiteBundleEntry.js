@@ -13,8 +13,11 @@
 export {
     createDefaultTextData,
     createEngine,
+    createSurface,
+    createTextData,
     createTextLayer,
     createTextRenderer,
+    disposeEngine,
     loadFont,
     registerTextRenderer,
     renderFrame,

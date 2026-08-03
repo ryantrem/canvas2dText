@@ -4,6 +4,7 @@
 // instead loads the tree-shaken rollup build, which is what `npm run build` produces.
 
 import { trackNextWebGpuDevice } from "./gpuMemoryTracker.js";
+import { buildCellMap, COLUMNS, ROWS, COLUMN_WIDTH, ROW_HEIGHT } from "./canvasGrid.js";
 
 const BABYLON_LITE_CDN_URL = "https://cdn.jsdelivr.net/npm/@babylonjs/lite@1.11.0/dist/index.js";
 // A local Babylon Lite build can be dropped in vendor/babylon-lite/ and selected with
@@ -29,11 +30,7 @@ function resolveBabylonLiteUrl() {
 }
 const SUPPORTED_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
-const COLUMNS = 30;
-const ROWS = 28;
 const CELL_COUNT = COLUMNS * ROWS;
-const COLUMN_WIDTH = 80;
-const ROW_HEIGHT = 20;
 const TEXT_BASELINE = 12;
 const ZOOM_CHARACTER = "A";
 // Character appended to a cell in the variable-length scenario. Must match the
@@ -117,7 +114,9 @@ function createCharacterTemplates(run, fontSize) {
     return templates;
 }
 
-function createGridTemplate(lite, textData, fontSize) {
+// Builds the whole-grid glyph template. Kept pure: the runs actually rendered are the
+// per-tile ones derived from this, so nothing is installed into `textData` here.
+function createGridTemplate(textData, fontSize) {
     const sourceRun = textData.runs[0];
     const lines = groupGlyphsByLine(sourceRun, fontSize, COLUMNS * ROWS);
     const cells = new Array(lines.length);
@@ -146,17 +145,31 @@ function createGridTemplate(lite, textData, fontSize) {
         cells[lineIndex] = { start, end: glyphs.length, column, row };
     }
 
-    const gridRun = {
-        ...sourceRun,
-        glyphs,
-    };
+    return { baseRun: { ...sourceRun, glyphs }, cells };
+}
 
-    lite.updateTextData(textData, {
-        update: "replaceRun",
-        previous: sourceRun,
-        run: gridRun,
-    });
-    return { baseRun: gridRun, cells };
+// Split the whole-grid template into one run per canvas tile. Glyph coordinates stay
+// global; each tile's layer shifts them into its own canvas via positionPx. Cells are
+// taken in row-major order so a tile's run layout does not depend on the column-major
+// order the grid was shaped in.
+function createTileTemplates(baseRun, cells, tiles) {
+    const { tileOf } = buildCellMap(tiles);
+    const perTile = tiles.map(() => ({ glyphs: [], cells: [] }));
+    const ordered = [...cells].sort((a, b) => a.row - b.row || a.column - b.column);
+
+    for (const cell of ordered) {
+        const entry = perTile[tileOf[cell.row * COLUMNS + cell.column]];
+        const start = entry.glyphs.length;
+        for (let i = cell.start; i < cell.end; i++) {
+            entry.glyphs.push(baseRun.glyphs[i]);
+        }
+        entry.cells.push({ start, end: entry.glyphs.length, column: cell.column, row: cell.row });
+    }
+
+    return perTile.map((entry) => ({
+        baseRun: { ...baseRun, glyphs: entry.glyphs },
+        cells: entry.cells,
+    }));
 }
 
 function createRunForCharacter(baseRun, cells, template) {
@@ -263,22 +276,34 @@ function setCellRunExpanded(run, expanded, digitAdvance, suffixGlyphId) {
     glyphs.push({ ...last, glyphId: suffixGlyphId, x: last.x + digitAdvance });
 }
 
-async function initialize(canvas, fontUrl, fontSize, color, options) {
+async function initialize(canvases, fontUrl, fontSize, color, options) {
     if (!navigator.gpu) {
         throw new Error("Babylon Lite Slug renderer requires WebGPU");
+    }
+    const tiles = options.tiles;
+    if (!Array.isArray(canvases) || canvases.length !== tiles.length) {
+        throw new Error("Babylon Lite Slug renderer needs one canvas per tile");
     }
     const liteUrl = resolveBabylonLiteUrl();
     console.log(`Babylon Lite source: ${liteUrl}`);
     const lite = await import(liteUrl);
     const gpuMemoryTracker = options.trackGpuMemory ? trackNextWebGpuDevice() : undefined;
+    const surfaceOptions = {
+        alphaMode: "premultiplied",
+        maxDevicePixelRatio: 1,
+        msaaSamples: 1,
+        srgb: false,
+    };
     let engine;
+    let surfaces;
     try {
-        engine = await lite.createEngine(canvas, {
-            alphaMode: "premultiplied",
-            maxDevicePixelRatio: 1,
-            msaaSamples: 1,
-            srgb: false,
-        });
+        // One engine, one device, shared buffers/textures/pipelines, and a single
+        // command encoder per frame for the whole split. The engine doubles as a
+        // surface for whatever canvas it is created with, so it gets a throwaway 1x1
+        // offscreen canvas and every real tile canvas becomes an explicit surface —
+        // that keeps all tiles symmetric instead of making tile 0 a special case.
+        engine = await lite.createEngine(new OffscreenCanvas(1, 1), surfaceOptions);
+        surfaces = canvases.map((canvas) => lite.createSurface(engine, canvas, surfaceOptions));
     } finally {
         gpuMemoryTracker?.stopIntercepting();
     }
@@ -295,15 +320,24 @@ async function initialize(canvas, fontUrl, fontSize, color, options) {
     );
     const characterTemplates = createCharacterTemplates(textData.runs[0], fontSize);
     lite.updateDefaultTextData(textData, buildGridText(SUPPORTED_CHARACTERS[0]), textColor);
-    const { baseRun, cells } = createGridTemplate(lite, textData, fontSize);
+    const { baseRun, cells } = createGridTemplate(textData, fontSize);
     const localizedCells = [...cells].sort((a, b) => a.row - b.row || a.column - b.column);
 
-    const layer = lite.createTextLayer(textData);
-    const renderer = lite.createTextRenderer(engine, {
-        layers: [layer],
-        clearValue: { r: 0, g: 0, b: 0, a: 0 },
+    // Every tile draws from the DefaultTextData's GlyphStorage, so the curve and band
+    // atlases are allocated once for the whole split rather than once per canvas.
+    const templates = createTileTemplates(baseRun, cells, tiles);
+    const tileStates = templates.map((template, i) => {
+        const data = lite.createTextData(textData._storage, [template.baseRun]);
+        const layer = lite.createTextLayer(data, {
+            positionPx: { x: -tiles[i].x, y: -tiles[i].y },
+        });
+        const renderer = lite.createTextRenderer(surfaces[i], {
+            layers: [layer],
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+        });
+        lite.registerTextRenderer(renderer);
+        return { baseRun: template.baseRun, cells: template.cells, data, layer, renderer, tile: tiles[i] };
     });
-    lite.registerTextRenderer(renderer);
     lite.renderFrame(engine, 0);
 
     state = {
@@ -312,10 +346,11 @@ async function initialize(canvas, fontUrl, fontSize, color, options) {
         characterTemplates,
         engine,
         gpuMemoryTracker,
-        layer,
         lite,
         fontSize,
-        textData,
+        tiles: tileStates,
+        // The scenarios that were never tiled always run with a single tile.
+        textData: tileStates[0].data,
         currentCharacter: ZOOM_CHARACTER,
         localizedCharacters: new Array(CELL_COUNT).fill(ZOOM_CHARACTER),
         localizedCells,
@@ -327,14 +362,29 @@ async function initialize(canvas, fontUrl, fontSize, color, options) {
     };
 }
 
-async function init(canvas, fontUrl = "./OpenSans-Regular.ttf", fontSize = 10, color = "black", options = {}) {
+async function init(canvases, fontUrl = "./OpenSans-Regular.ttf", fontSize = 10, color = "black", options = {}) {
     if (!initPromise) {
-        initPromise = initialize(canvas, fontUrl, fontSize, color, options).catch((error) => {
+        initPromise = initialize(canvases, fontUrl, fontSize, color, options).catch((error) => {
             initPromise = undefined;
             throw error;
         });
     }
     await initPromise;
+}
+
+// Changing the canvas split rebinds every surface, so the engine has to go with it.
+function dispose() {
+    if (state) {
+        state.lite.disposeEngine(state.engine);
+    }
+    state = undefined;
+    initPromise = undefined;
+}
+
+function setLayerScale(scale) {
+    for (const tileState of state.tiles) {
+        tileState.layer.scale = scale;
+    }
 }
 
 function renderGrid(char) {
@@ -343,7 +393,7 @@ function renderGrid(char) {
     }
 
     setGridCharacter(char);
-    state.layer.scale = 1;
+    setLayerScale(1);
     state.lite.renderFrame(state.engine, 0);
 }
 
@@ -352,15 +402,17 @@ function prepareDynamicGrid() {
         throw new Error("Babylon Lite Slug renderer is not initialized");
     }
 
-    const { baseRun, layer, lite, textData } = state;
-    lite.updateTextData(textData, {
-        update: "reset",
-        runs: [baseRun],
-    });
+    const { lite } = state;
+    for (const tileState of state.tiles) {
+        lite.updateTextData(tileState.data, {
+            update: "reset",
+            runs: [tileState.baseRun],
+        });
+    }
     state.currentCharacter = ZOOM_CHARACTER;
     state.representation = "dynamic";
     state.localizedFrameScheduled = false;
-    layer.scale = 1;
+    setLayerScale(1);
     lite.renderFrame(state.engine, 0);
 }
 
@@ -372,18 +424,20 @@ function setGridCharacter(char) {
         return;
     }
 
-    const { baseRun, cells, characterTemplates, lite, textData } = state;
+    const { characterTemplates, lite } = state;
     const template = characterTemplates.get(char);
     if (!template) {
         throw new Error(`Babylon Lite Slug renderer does not support character: ${char}`);
     }
 
-    const nextRun = createRunForCharacter(baseRun, cells, template);
-    lite.updateTextData(textData, {
-        update: "replaceRun",
-        previous: textData.runs[0],
-        run: nextRun,
-    });
+    for (const tileState of state.tiles) {
+        const nextRun = createRunForCharacter(tileState.baseRun, tileState.cells, template);
+        lite.updateTextData(tileState.data, {
+            update: "replaceRun",
+            previous: tileState.data.runs[0],
+            run: nextRun,
+        });
+    }
     state.currentCharacter = char;
 }
 
@@ -392,7 +446,7 @@ function prepareLocalizedGrid() {
         throw new Error("Babylon Lite Slug renderer is not initialized");
     }
 
-    const { baseRun, characterTemplates, layer, lite, localizedCells, textData } = state;
+    const { baseRun, characterTemplates, lite, localizedCells, textData } = state;
     const template = characterTemplates.get(ZOOM_CHARACTER);
     const runs = localizedCells.map((cell) => createCellRunForCharacter(baseRun, cell, template));
     lite.updateTextData(textData, {
@@ -403,7 +457,7 @@ function prepareLocalizedGrid() {
     state.localizedExpanded.fill(false);
     state.representation = "localized";
     state.localizedFrameScheduled = false;
-    layer.scale = 1;
+    setLayerScale(1);
     lite.renderFrame(state.engine, 0);
 }
 
@@ -491,7 +545,7 @@ function renderZoomGrid(fontSize) {
 
     // TextLayer.scale is Babylon Lite's Slug MVP transform. It scales both glyph
     // outlines and grid positions while retaining the existing shaped run/curve atlas.
-    state.layer.scale = fontSize / state.fontSize;
+    setLayerScale(fontSize / state.fontSize);
     state.lite.renderFrame(state.engine, 0);
 }
 
@@ -505,6 +559,7 @@ function getUploadedGpuBytes() {
 
 export default {
     init,
+    dispose,
     prepareDynamicGrid,
     renderGrid,
     prepareLocalizedGrid,

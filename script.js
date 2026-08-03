@@ -6,6 +6,7 @@ import parallelGridRenderer from './parallelGridRenderer.js';
 import webglGridRenderer from './webglGridRenderer.js';
 import babylonGridRenderer from './babylonGridRenderer.js';
 import babylonLiteGridRenderer from './babylonLiteGridRenderer.js';
+import { applyGridTemplate, computeTiles, createTileCanvases } from './canvasGrid.js';
 
 const DEFAULT_FONT_SIZE = 10;
 const FILL_TEXT_FONT = `${DEFAULT_FONT_SIZE}px OpenSans, monospace`;
@@ -20,6 +21,11 @@ const LOCALIZED_VARIABLE_SCENARIO = "localizedVariable";
 // cell. Separates cost-per-update from cost-per-changed-cell: a renderer whose
 // redraw is proportional to grid size rather than to what changed sees no benefit.
 const SINGLE_CELL_SCENARIO = "singleCell";
+const DYNAMIC_SCENARIO = "dynamic";
+// Splitting the grid across several canvases only changes what a whole-grid redraw
+// costs, so it is offered for the dynamic scenario and for the renderers that can
+// actually spread work across canvases.
+const TILED_RENDERERS = new Set(["webgl", "babylonLite"]);
 const LENGTH_SUFFIX = "0";
 const ZOOM_CHARACTER = "A";
 const WARMUP_ITERATIONS = 10;
@@ -33,7 +39,11 @@ const COLUMN_WIDTH = 80;
 const ROW_HEIGHT = 20;
 const TEXT_BASELINE = 12;
 const targetCanvases = new Map();
+// The canvas split each renderer is currently initialized for. Changing it rebinds
+// every context, so the renderer has to be torn down before new canvases are made.
+const activeDivisions = new Map();
 let fillTextCtx;
+let fillTextTiles = [];
 const localizedFillTextCells = new Array(CELL_COUNT);
 const localizedFillTextExpanded = new Array(CELL_COUNT).fill(false);
 const SINGLE_CELL_INDEX = Math.floor(CELL_COUNT / 2);
@@ -238,23 +248,48 @@ function getRandomCharacter() {
 }
 
 // Render text
-function getTargetCanvas(rendererName, fresh = false) {
-    const contextType = rendererName === "babylonLite"
+function getCanvasGridDivisions(scenario, rendererName) {
+    if (scenario !== DYNAMIC_SCENARIO || !TILED_RENDERERS.has(rendererName)) {
+        return 1;
+    }
+    return parseInt(document.getElementById("canvasGridSelect").value, 10) || 1;
+}
+
+function contextTypeFor(rendererName) {
+    return rendererName === "babylonLite"
         ? "webgpu"
         : rendererName === "webgl" ? "webgl" : "2d";
-    let canvas = targetCanvases.get(contextType);
-    const currentCanvas = document.getElementById("myCanvas");
-    if (fresh) {
-        canvas = currentCanvas.cloneNode(false);
-        targetCanvases.set(contextType, canvas);
-    } else if (!canvas) {
-        canvas = targetCanvases.size === 0 ? currentCanvas : currentCanvas.cloneNode(false);
-        targetCanvases.set(contextType, canvas);
+}
+
+// One canvas set per (context type, split), because a canvas cannot be given a second
+// context of a different type and reusing a set lets a renderer keep its contexts and
+// atlases across runs.
+function getCanvasSet(container, key, divisions, fresh = false) {
+    const tiles = computeTiles(divisions);
+    const setKey = `${key}:${divisions}`;
+    let canvases = fresh ? undefined : targetCanvases.get(setKey);
+    if (!canvases) {
+        canvases = createTileCanvases(container, tiles);
+        targetCanvases.set(setKey, canvases);
+    } else if (canvases[0].parentElement !== container) {
+        applyGridTemplate(container, tiles);
+        container.replaceChildren(...canvases);
     }
-    if (canvas !== currentCanvas) {
-        currentCanvas.replaceWith(canvas);
+    return { canvases, tiles };
+}
+
+// A renderer holds contexts bound to specific canvases, so a different split means
+// disposing it and dropping the stale canvas set rather than re-initializing in place.
+function syncRendererDivisions(key, divisions, renderer) {
+    const previous = activeDivisions.get(key);
+    if (previous === divisions) {
+        return;
     }
-    return canvas;
+    if (previous !== undefined) {
+        renderer.dispose();
+        targetCanvases.delete(`${key}:${previous}`);
+    }
+    activeDivisions.set(key, divisions);
 }
 
 function renderGridWithPutImage() {
@@ -333,23 +368,35 @@ function getFont(fontSize) {
     return `${fontSize}px OpenSans, monospace`;
 }
 
-function initFillTextRenderer(canvas, fontSize = DEFAULT_FONT_SIZE) {
-    fillTextCtx = canvas.getContext("2d");
-    fillTextCtx.font = getFont(fontSize);
-    fillTextCtx.fillStyle = "black";
+function initFillTextRenderer(canvases, tiles, fontSize = DEFAULT_FONT_SIZE) {
+    fillTextTiles = canvases.map((canvas, i) => {
+        const ctx = canvas.getContext("2d");
+        ctx.font = getFont(fontSize);
+        ctx.fillStyle = "black";
+        return { ctx, tile: tiles[i] };
+    });
+    // Every scenario except the dynamic one runs unsplit, so they keep using tile 0.
+    fillTextCtx = fillTextTiles[0].ctx;
 }
 
 function clearFillTextRenderer() {
-    clearCanvas(fillTextCtx.canvas);
+    for (const { ctx } of fillTextTiles) {
+        clearCanvas(ctx.canvas);
+    }
 }
 
 function renderGridWithFillText() {
-    fillTextCtx.font = FILL_TEXT_FONT;
-    fillTextCtx.fillStyle = "black";
     const char = getRandomCharacter();
-    for (let i = 0; i < 30; i++) {
-        for (let j = 0; j < 28; j++) {
-            fillTextCtx.fillText(`${char}: ${i}_${j}`, i * 80, j * 20 + 12);
+    for (const { ctx, tile } of fillTextTiles) {
+        // clearCanvas resets context state, so the font has to be reapplied per frame.
+        ctx.font = FILL_TEXT_FONT;
+        ctx.fillStyle = "black";
+        for (let i = 0; i < tile.columnCount; i++) {
+            const column = tile.column0 + i;
+            for (let j = 0; j < tile.rowCount; j++) {
+                const row = tile.row0 + j;
+                ctx.fillText(`${char}: ${column}_${row}`, i * COLUMN_WIDTH, j * ROW_HEIGHT + TEXT_BASELINE);
+            }
         }
     }
 }
@@ -604,15 +651,32 @@ async function renderTests(iterations, { preview = false } = {}) {
         : DEFAULT_FONT_SIZE;
     const maxZoom = isZoomScenario ? getPositiveNumber("maxZoomInput", 8) : 1;
     const trackGpuMemory = document.getElementById("gpuMemoryTracking").checked;
+    const divisions = getCanvasGridDivisions(scenario, selectedTest);
     const useFreshWebGlContext = isZoomScenario && selectedTest === "webgl";
     if (useFreshWebGlContext) {
         webglGridRenderer.dispose();
     }
-    const canvas = getTargetCanvas(selectedTest, useFreshWebGlContext);
-    const fillTextCanvas = document.getElementById("fillTextCanvas");
+    const contextType = contextTypeFor(selectedTest);
+    if (selectedTest === "webgl") {
+        syncRendererDivisions("webgl", divisions, webglGridRenderer);
+    } else if (selectedTest === "babylonLite") {
+        syncRendererDivisions("webgpu", divisions, babylonLiteGridRenderer);
+    }
+    const glyphSurfaces = getCanvasSet(
+        document.getElementById("glyphSurfaces"),
+        contextType,
+        divisions,
+        useFreshWebGlContext,
+    );
+    const canvas = glyphSurfaces.canvases[0];
+    const fillTextSurfaces = getCanvasSet(
+        document.getElementById("fillTextSurfaces"),
+        "fillText",
+        divisions,
+    );
 
     await document.fonts.load(getFont(baseFontSize));
-    initFillTextRenderer(fillTextCanvas, baseFontSize);
+    initFillTextRenderer(fillTextSurfaces.canvases, fillTextSurfaces.tiles, baseFontSize);
     updateGpuMemoryUsage(selectedTest, trackGpuMemory);
     updateGpuUploadUsage(selectedTest, trackGpuMemory);
 
@@ -669,7 +733,11 @@ async function renderTests(iterations, { preview = false } = {}) {
     }
 
     if (selectedTest === "webgl") {
-        webglGridRenderer.init(canvas, { trackGpuMemory, baseFontSize });
+        webglGridRenderer.init(glyphSurfaces.canvases, {
+            trackGpuMemory,
+            baseFontSize,
+            tiles: glyphSurfaces.tiles,
+        });
         if (isLocalizedScenario) {
             webglGridRenderer.prepareLocalizedGrid();
         }
@@ -679,11 +747,11 @@ async function renderTests(iterations, { preview = false } = {}) {
     } else if (selectedTest === "babylonLite") {
         updateAverageTimesText("Loading Babylon Lite", "Loading Babylon Lite");
         await babylonLiteGridRenderer.init(
-            canvas,
+            glyphSurfaces.canvases,
             "./OpenSans-Regular.ttf",
             10,
             "black",
-            { trackGpuMemory },
+            { trackGpuMemory, tiles: glyphSurfaces.tiles },
         );
         if (isZoomScenario) {
             babylonLiteGridRenderer.prepareZoomGrid();
@@ -784,6 +852,7 @@ window.addEventListener('load', function() {
     const baseFontSizeInput = document.getElementById("baseFontSizeInput");
     const maxZoomInput = document.getElementById("maxZoomInput");
     const iterationsLabel = document.getElementById("iterationsLabel");
+    const canvasGridSelect = document.getElementById("canvasGridSelect");
     const gpuMemoryTracking = document.getElementById("gpuMemoryTracking");
     const savedGpuMemoryTracking = sessionStorage.getItem(GPU_MEMORY_TRACKING_KEY);
     if (savedGpuMemoryTracking !== null) {
@@ -823,12 +892,19 @@ window.addEventListener('load', function() {
             webGlInput.checked = true;
             updateSelectedRenderer(webGlInput.value);
         }
+        const selectedRenderer = document.querySelector('input[name="renderer"]:checked').value;
+        canvasGridSelect.disabled = scenarioSelect.value !== DYNAMIC_SCENARIO
+            || !TILED_RENDERERS.has(selectedRenderer);
         updateInfoPanel();
     };
 
     scenarioSelect.addEventListener("change", () => {
         abortController.abort();
         updateScenarioControls();
+        renderTests(1, { preview: true });
+    });
+    canvasGridSelect.addEventListener("change", () => {
+        abortController.abort();
         renderTests(1, { preview: true });
     });
     baseFontSizeInput.addEventListener("input", () => {
@@ -843,6 +919,7 @@ window.addEventListener('load', function() {
         input.addEventListener('change', (event) => {
             abortController.abort();
             updateSelectedRenderer(event.target.value);
+            updateScenarioControls();
             renderTests(1, { preview: true });
         });
     });

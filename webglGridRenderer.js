@@ -1,17 +1,17 @@
 import Text from "https://esm.sh/gl-text@1.4.0";
 import { trackWebGlAllocations } from "./gpuMemoryTracker.js";
+import { COLUMNS, ROWS, COLUMN_WIDTH, ROW_HEIGHT } from "./canvasGrid.js";
 
 
-let glText;
-let gl;
+// One entry per canvas tile. gl-text binds its buffers and glyph atlas to a single
+// WebGL context, so tiles cannot share an instance: an NxN split means N^2 contexts
+// and N^2 atlases. Only the dynamic scenario tiles; every other scenario runs with a
+// single entry, which is exactly the pre-tiling arrangement.
+let tileRenderers = [];
 let gpuMemoryTracker;
 const DEFAULT_FONT_SIZE = 10;
 const SUPPORTED_CHARACTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,!? _:";
 const LOCALIZED_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-const COLUMNS = 30;
-const ROWS = 28;
-const COLUMN_WIDTH = 80;
-const ROW_HEIGHT = 20;
 
 const localizedCells = new Array(COLUMNS * ROWS);
 const localizedExpanded = new Array(COLUMNS * ROWS).fill(false);
@@ -23,46 +23,89 @@ function getFont(fontSize) {
     return `${fontSize}px OpenSans, monospace`;
 }
 
-function init(canvas, options = {}) {
-    const nextGl = canvas.getContext('webgl');
-    if (!nextGl) {
-        throw new Error("WebGL text renderer requires WebGL");
+// The scenarios that were never tiled keep addressing a single renderer.
+function primary() {
+    const entry = tileRenderers[0];
+    if (!entry) {
+        throw new Error("WebGL text renderer is not initialized");
     }
-    if (glText && nextGl === gl) {
+    return entry;
+}
+
+function init(canvases, options = {}) {
+    const tiles = options.tiles;
+    if (!Array.isArray(canvases) || canvases.length !== tiles.length) {
+        throw new Error("WebGL text renderer needs one canvas per tile");
+    }
+    // Reuse the existing contexts when the same canvases come back, so repeated runs
+    // do not leak contexts or rebuild atlases.
+    if (tileRenderers.length === canvases.length
+        && tileRenderers.every((entry, i) => entry.gl.canvas === canvases[i])) {
         return;
     }
-    gl = nextGl;
-    gpuMemoryTracker = options.trackGpuMemory ? trackWebGlAllocations(gl) : undefined;
-    glText = new Text(gl);
+    dispose();
 
-    glText.update({
-        text: SUPPORTED_CHARACTERS,
-        font: getFont(options.baseFontSize ?? DEFAULT_FONT_SIZE),
-        kerning: false
+    // Allocation tracking wraps every tile's context so the reported total covers the
+    // whole split, not just the first canvas.
+    const trackers = [];
+    tileRenderers = canvases.map((canvas, i) => {
+        const gl = canvas.getContext("webgl");
+        if (!gl) {
+            throw new Error("WebGL text renderer requires WebGL");
+        }
+        if (options.trackGpuMemory) {
+            trackers.push(trackWebGlAllocations(gl));
+        }
+        const glText = new Text(gl);
+        glText.update({
+            text: SUPPORTED_CHARACTERS,
+            font: getFont(options.baseFontSize ?? DEFAULT_FONT_SIZE),
+            kerning: false
+        });
+        return { gl, glText, tile: tiles[i] };
     });
+    gpuMemoryTracker = trackers.length > 0 ? combineTrackers(trackers) : undefined;
+}
+
+function combineTrackers(trackers) {
+    const sum = (read) => trackers.reduce((total, tracker) => {
+        const value = read(tracker);
+        return value === undefined ? total : total + value;
+    }, 0);
+    return {
+        getEstimatedBytes: () => sum((tracker) => tracker.getEstimatedBytes()),
+        getUploadedBytes: () => sum((tracker) => tracker.getUploadedBytes()),
+    };
 }
 
 function renderGrid(char) {
-    clearCanvas(gl);
+    for (const { gl, glText, tile } of tileRenderers) {
+        clearCanvas(gl);
 
-    const positions = [];
-    const cells = [];
-
-    for (let i = 0; i < COLUMNS; i++) {
-        for (let j = 0; j < ROWS; j++) {
-            cells.push(`${char}: ${i}_${ROWS - 1 - j}`);
-            positions.push([i * COLUMN_WIDTH, j * ROW_HEIGHT]);
+        const positions = [];
+        const cells = [];
+        // Positions are tile-local, and gl-text's origin is the bottom-left of its own
+        // canvas, so the row flip uses this tile's row count rather than the grid's.
+        for (let i = 0; i < tile.columnCount; i++) {
+            for (let j = 0; j < tile.rowCount; j++) {
+                const column = tile.column0 + i;
+                // `j` counts up from the tile's bottom edge; the cell label counts
+                // down from the grid's top edge.
+                const row = tile.row0 + (tile.rowCount - 1 - j);
+                cells.push(`${char}: ${column}_${row}`);
+                positions.push([i * COLUMN_WIDTH, j * ROW_HEIGHT]);
+            }
         }
+
+        glText.update({
+            position: positions,
+            text: cells,
+            font: getFont(DEFAULT_FONT_SIZE),
+            kerning: false,
+        });
+
+        glText.render();
     }
-
-    glText.update({
-        position: positions,
-        text: cells,
-        font: getFont(DEFAULT_FONT_SIZE),
-        kerning: false,
-    });
-
-    glText.render();
 }
 
 function nextLocalizedCharacter(char) {
@@ -84,6 +127,7 @@ function prepareLocalizedGrid() {
 
 function drawLocalizedGrid() {
     localizedDrawScheduled = false;
+    const { gl, glText } = primary();
     // gl-text has one Text and one draw path here. Its normal update flattens the
     // stable cell/position arrays again, intentionally uploading the whole grid
     // even though only a few cells changed.
@@ -129,6 +173,7 @@ function updateLocalizedCell(index, varyLength = false) {
 }
 
 function renderZoomGrid(fontSize, char = "A") {
+    const { gl, glText } = primary();
     clearCanvas(gl);
 
     const scale = fontSize / DEFAULT_FONT_SIZE;
@@ -171,13 +216,11 @@ function getUploadedGpuBytes() {
 }
 
 function dispose() {
-    if (!glText) {
-        return;
+    for (const { gl, glText } of tileRenderers) {
+        glText.regl.destroy();
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
-    glText.regl.destroy();
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
-    glText = undefined;
-    gl = undefined;
+    tileRenderers = [];
     gpuMemoryTracker = undefined;
 }
 

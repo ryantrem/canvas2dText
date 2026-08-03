@@ -15,8 +15,18 @@
         body {
             font-family: Arial, sans-serif;
         }
-        #myCanvas, #fillTextCanvas {
+        /* One canvas per tile, laid out with no gap so the composite is
+           pixel-identical to the single canvas this replaces. The border lives on
+           the container rather than each canvas for the same reason. */
+        .surfaceGrid {
+            display: grid;
+            gap: 0;
+            width: fit-content;
             border: 1px solid black;
+            line-height: 0;
+        }
+        .surfaceGrid canvas {
+            display: block;
         }
         #renderTimes {
             display: grid;
@@ -155,6 +165,14 @@
                     <option value="singleCell">Single cell updates (all edits to one cell)</option>
                 </select>
             </label>
+            <label class="benchmarkControl" for="canvasGridSelect">
+                Canvases:
+                <select id="canvasGridSelect">
+                    <option value="1">1 &times; 1</option>
+                    <option value="2">2 &times; 2</option>
+                    <option value="3">3 &times; 3</option>
+                </select>
+            </label>
             <label for="iterationsInput" id="iterationsLabel">#:</label>
             <input class="benchmarkInput" type="number" id="iterationsInput" value="50" min="1">
             <label class="benchmarkControl" for="baseFontSizeInput">
@@ -241,9 +259,9 @@
     </aside>
     </div>
     <div>FillTextRenderer</div>
-    <canvas id="fillTextCanvas" width="2400" height="560"></canvas>
+    <div id="fillTextSurfaces" class="surfaceGrid"></div>
     <div id="glyphRendererLabel">GlyphRenderer (<span id="selectedRenderer">putImageData</span> renderer)</div>
-    <canvas id="myCanvas" width="2400" height="560"></canvas>
+    <div id="glyphSurfaces" class="surfaceGrid"></div>
     <script type="module" src="script.js"></script>
 </body>
 </html>
