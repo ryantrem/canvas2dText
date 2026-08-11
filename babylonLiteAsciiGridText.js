@@ -1,12 +1,15 @@
 import { extractGlyphCurves } from "./node_modules/@babylonjs/lite/lib/text/glyph-extraction.js";
 import { updateGlyphStorage } from "./node_modules/@babylonjs/lite/lib/text/glyph-storage.js";
-import { updateTextData } from "./node_modules/@babylonjs/lite/lib/text/text-data.js";
 import {
     L as shapeText,
     p as UnicodeBuffer,
 } from "./node_modules/@babylonjs/lite/lib/_chunks/vendor/text-shaper-CsjRQ393.js";
-
-const TRANSPARENT_COLOR = [0, 0, 0, 0];
+import {
+    beginCompactTextUpdate,
+    commitCompactTextUpdate,
+    DEAD_COMPACT_GLYPH_ID,
+    getCompactGlyphIndex,
+} from "./babylonLiteCompactTextRenderer.js";
 
 function hasOnlySimpleAscii(cellTexts) {
     for (const text of cellTexts) {
@@ -45,7 +48,9 @@ export function updateAsciiGridTextData(data, cellTexts, textColor, grid) {
     buffer.addStr(text);
     const shaped = shapeText(rawFont, buffer);
     const targetGlyphCount = text.length - cellTexts.length + 1;
-    const glyphs = new Array(targetGlyphCount);
+    const compact = beginCompactTextUpdate(data, targetGlyphCount);
+    const instanceFloats = compact.instanceFloats;
+    const instanceWords = compact.instanceWords;
     const glyphIds = new Set();
 
     let cellIndex = 0;
@@ -81,11 +86,11 @@ export function updateAsciiGridTextData(data, cellTexts, textColor, grid) {
         }
 
         if (text.charCodeAt(info.cluster) !== 0x20) {
-            glyphs[glyphCount++] = {
-                glyphId: info.glyphId,
-                x: column * grid.columnWidth + cursorX + position.xOffset * scale,
-                y: -(row * grid.rowHeight + grid.baseline) + position.yOffset * scale,
-            };
+            const instanceOffset = glyphCount * 3;
+            instanceFloats[instanceOffset] = column * grid.columnWidth + cursorX + position.xOffset * scale;
+            instanceFloats[instanceOffset + 1] = -(row * grid.rowHeight + grid.baseline) + position.yOffset * scale;
+            instanceWords[instanceOffset + 2] = getCompactGlyphIndex(compact, info.glyphId);
+            glyphCount++;
             glyphIds.add(info.glyphId);
         }
         cursorX += (position.xAdvance + letterSpacing) * scale;
@@ -94,25 +99,16 @@ export function updateAsciiGridTextData(data, cellTexts, textColor, grid) {
     if (glyphCount > targetGlyphCount) {
         return false;
     }
-    if (glyphCount < targetGlyphCount) {
-        const paddingGlyphId = glyphs[0].glyphId;
-        const paddingGlyph = { glyphId: paddingGlyphId, x: 0, y: 0, color: TRANSPARENT_COLOR };
-        glyphs.fill(paddingGlyph, glyphCount);
-        glyphIds.add(paddingGlyphId);
+    for (let index = glyphCount; index < targetGlyphCount; index++) {
+        instanceWords[index * 3 + 2] = DEAD_COMPACT_GLYPH_ID;
     }
 
     const innerCurves = new Map();
     extractGlyphCurves(data._font, glyphIds, innerCurves);
     updateGlyphStorage(data._storage, data._curveSetId, innerCurves);
-
-    const previousRun = data.runs[0];
-    const run = {
-        curveSet: data._curveSetId,
-        glyphs,
-        pixelsPerFontUnit: scale,
-        defaultColor: textColor ?? previousRun.defaultColor,
-    };
-    updateTextData(data, { update: "replaceRun", previous: previousRun, run });
+    if (!commitCompactTextUpdate(data, compact, glyphIds, textColor, scale)) {
+        return false;
+    }
     Object.assign(data, {
         width: maxWidth,
         height: cellTexts.length * data._fontSizePx * (data._options?.lineHeight ?? 1.2),

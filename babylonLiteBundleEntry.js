@@ -14,12 +14,14 @@ export {
     createDefaultTextData,
     createEngine,
     createTextLayer,
-    createTextRenderer,
     loadFont,
     registerTextRenderer,
     renderFrame,
-    updateDefaultTextData,
-    updateTextData,
 } from "@babylonjs/lite";
 
+export {
+    createTextRenderer,
+    updateDefaultTextData,
+    updateTextData,
+} from "./babylonLiteCompactTextRenderer.js";
 export { updateAsciiGridTextData } from "./babylonLiteAsciiGridText.js";

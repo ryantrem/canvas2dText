@@ -99,6 +99,35 @@ valid glyph instances with zero alpha. A validation workload produced:
 This reduced measured packing from 0.61 to 0.31 ms and keeps the render-bundle
 layout stable.
 
+### Compact GPU instances
+
+Lite's standard instance record stores 20 floats (80 bytes): glyph bounds,
+anchor and scale, atlas coordinates, band transforms, and color. Only the
+anchor and glyph identity change in this uniform-color workload. The compact
+path therefore uploads a 12-byte record containing `x`, `y`, and a dense glyph
+metadata index. A read-only storage buffer holds 12 static metadata floats per
+unique glyph; the vertex shader reconstructs the original inputs before running
+the same Slug dilation and fragment shader.
+
+The compact renderer is guarded by the same ASCII-grid path. Calls to Lite's
+general update APIs disable compact data, so zoom, localized updates, Unicode,
+bidi text, wrapping, and unsupported spacing use the original renderer.
+
+Measured results:
+
+| property | standard | compact | change |
+| --- | ---: | ---: | ---: |
+| bytes per dynamic instance | 80 B | 12 B | -85% |
+| steady-state GPU upload/frame | 393.8 KiB | 59.1 KiB | -85% |
+| tracked persistent allocation | 671.8 KiB | 292.2 KiB | -57% |
+| isolated update median (hidden-tab A/B) | 3.2 ms | 2.0 ms | -38% |
+
+The timing A/B ran both update algorithms in the same browser process; absolute
+times are inflated by the hidden test host, so only the relative result is
+meaningful. CDP screenshots of the compact and standard deterministic previews
+were byte-for-byte identical (411,544 base64 bytes each). All fallback previews
+completed and compact mode could be re-entered after them.
+
 ## Final result
 
 Five complete paired 100-iteration runs of the clean local bundle measured:

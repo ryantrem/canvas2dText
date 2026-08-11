@@ -15,7 +15,7 @@ const BABYLON_LITE_LOCAL_URL = new URL("./vendor/babylon-lite/index.js", import.
 // chunk and a text-shaper chunk. Unlike the CDN and vendor builds it is not the whole
 // engine, so it shows what shipping Babylon Lite for text rendering actually costs.
 // See rollup.config.js.
-const BABYLON_LITE_BUNDLE_URL = new URL("./dist/bundle.js", import.meta.url).href;
+const BABYLON_LITE_BUNDLE_URL = new URL("./dist/bundle.js?v=2", import.meta.url).href;
 
 function resolveBabylonLiteUrl() {
     const requested = new URLSearchParams(globalThis.location?.search ?? "").get("lite");

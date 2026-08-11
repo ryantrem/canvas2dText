@@ -76,7 +76,8 @@ export default {
         // native paths, so normalize before matching or this never fires on Windows.
         manualChunks(id) {
             const path = id.replace(/\\/g, "/");
-            if (path.endsWith("/babylonLiteAsciiGridText.js")) {
+            if (path.endsWith("/babylonLiteAsciiGridText.js")
+                || path.endsWith("/babylonLiteCompactTextRenderer.js")) {
                 return BABYLON_LITE_CHUNK;
             }
             if (!path.includes("node_modules/@babylonjs/lite/")) {

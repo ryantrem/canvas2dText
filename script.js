@@ -5,7 +5,7 @@ import openTypeGlyphRenderer from './openTypeGlyphRenderer.js';
 import parallelGridRenderer from './parallelGridRenderer.js';
 import webglGridRenderer from './webglGridRenderer.js';
 import babylonGridRenderer from './babylonGridRenderer.js';
-import babylonLiteGridRenderer from './babylonLiteGridRenderer.js?v=3';
+import babylonLiteGridRenderer from './babylonLiteGridRenderer.js?v=5';
 
 const DEFAULT_FONT_SIZE = 10;
 const FILL_TEXT_FONT = `${DEFAULT_FONT_SIZE}px OpenSans, monospace`;
@@ -148,9 +148,9 @@ const RENDERER_INFO = {
                     `The local bundle batches eligible left-to-right ASCII cells into one TextShaper
                         buffer. Ligatures and kerning are still shaped, but final grid positions are
                         emitted directly and packed once. Other text uses Lite's normal layout path.`,
-                    `One instance slot is retained per input character. Ligatures leave transparent
-                        slack slots, so this fixed-length workload updates in place while curves, GPU
-                        textures, the pipeline and render bundle remain cached.`,
+                    `Dynamic instances contain only x, y and a dense glyph-metadata index (12 bytes,
+                        down from 80). Bounds and atlas data live in a static storage buffer; ligature
+                        slack uses a dead index, so the run and render bundle remain fixed.`,
                 ],
                 compare: `Faster for this Latin/numeric block workload while still including shaping.
                     This does not establish an arbitrary-text win: mixed scripts, bidi text, wrapping
