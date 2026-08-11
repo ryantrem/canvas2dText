@@ -175,7 +175,7 @@ async function init(canvas, font = "10px OpenSans, monospace", color = "black") 
     }
 }
 
-function renderGrid(char) {
+function renderGrid(cellTexts) {
     if (!textRenderer) {
         return;
     }
@@ -185,7 +185,7 @@ function renderGrid(char) {
     let index = 0;
     for (let i = 0; i < COLUMNS; i++) {
         for (let j = 0; j < ROWS; j++) {
-            textRenderer.addParagraph(`${char}: ${i}_${j}`, PARAGRAPH_OPTIONS, paragraphMatrices[index++]);
+            textRenderer.addParagraph(cellTexts[index], PARAGRAPH_OPTIONS, paragraphMatrices[index++]);
         }
     }
 

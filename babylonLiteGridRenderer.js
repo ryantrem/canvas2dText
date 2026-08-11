@@ -43,7 +43,7 @@ const LENGTH_SUFFIX = "0";
 let initPromise;
 let state;
 
-function buildGridText(char) {
+function buildInitialGridTexts(char) {
     const lines = new Array(COLUMNS * ROWS);
     let index = 0;
     for (let i = 0; i < COLUMNS; i++) {
@@ -51,7 +51,13 @@ function buildGridText(char) {
             lines[index++] = `${char}: ${i}_${j}`;
         }
     }
-    return lines.join("\n");
+    return lines;
+}
+
+function validateGridTexts(cellTexts) {
+    if (!Array.isArray(cellTexts) || cellTexts.length !== CELL_COUNT) {
+        throw new Error(`Babylon Lite Slug renderer expected ${CELL_COUNT} cell strings`);
+    }
 }
 
 function buildCharacterProbeText() {
@@ -159,35 +165,16 @@ function createGridTemplate(lite, textData, fontSize) {
     return { baseRun: gridRun, cells };
 }
 
-function createRunForCharacter(baseRun, cells, template) {
-    const baseGlyphs = baseRun.glyphs;
-    const glyphs = new Array(baseGlyphs.length);
-
-    for (const cell of cells) {
-        const first = baseGlyphs[cell.start];
-        const colon = baseGlyphs[cell.start + 1];
-        glyphs[cell.start] = {
-            ...first,
-            glyphId: template.characterGlyphId,
-            x: cell.column * COLUMN_WIDTH + template.characterX,
-        };
-        glyphs[cell.start + 1] = {
-            ...colon,
-            glyphId: template.colonGlyphId,
-            x: cell.column * COLUMN_WIDTH + template.colonX,
-        };
-        for (let i = cell.start + 2; i < cell.end; i++) {
-            glyphs[i] = {
-                ...baseGlyphs[i],
-                x: baseGlyphs[i].x + template.suffixShift,
-            };
+function positionDynamicGridRun(run, fontSize) {
+    const lines = groupGlyphsByLine(run, fontSize, CELL_COUNT);
+    for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+        const column = Math.floor(lineIndex / ROWS);
+        const row = lineIndex % ROWS;
+        for (const glyph of lines[lineIndex]) {
+            glyph.x += column * COLUMN_WIDTH;
+            glyph.y = -(row * ROW_HEIGHT + TEXT_BASELINE);
         }
     }
-
-    return {
-        ...baseRun,
-        glyphs,
-    };
 }
 
 function createCellRunForCharacter(baseRun, cell, template) {
@@ -285,7 +272,8 @@ async function initialize(canvas, fontUrl, fontSize, color, options) {
     const font = await lite.loadFont(fontUrl);
     const textColor = toLinearRgba(color);
 
-    // Shape every dynamic prefix once so per-frame work only updates placed glyphs.
+    // Preload the glyph set used by dynamic and localized workloads. Dynamic text is
+    // still fully shaped per iteration; localized edits reuse these templates.
     const textData = lite.createDefaultTextData(
         font,
         fontSize,
@@ -294,7 +282,11 @@ async function initialize(canvas, fontUrl, fontSize, color, options) {
         { lineHeight: 1 },
     );
     const characterTemplates = createCharacterTemplates(textData.runs[0], fontSize);
-    lite.updateDefaultTextData(textData, buildGridText(SUPPORTED_CHARACTERS[0]), textColor);
+    lite.updateDefaultTextData(
+        textData,
+        buildInitialGridTexts(SUPPORTED_CHARACTERS[0]).join("\n"),
+        textColor,
+    );
     const { baseRun, cells } = createGridTemplate(lite, textData, fontSize);
     const localizedCells = [...cells].sort((a, b) => a.row - b.row || a.column - b.column);
 
@@ -315,8 +307,8 @@ async function initialize(canvas, fontUrl, fontSize, color, options) {
         layer,
         lite,
         fontSize,
+        textColor,
         textData,
-        currentCharacter: ZOOM_CHARACTER,
         localizedCharacters: new Array(CELL_COUNT).fill(ZOOM_CHARACTER),
         localizedCells,
         localizedExpanded: new Array(CELL_COUNT).fill(false),
@@ -337,12 +329,21 @@ async function init(canvas, fontUrl = "./OpenSans-Regular.ttf", fontSize = 10, c
     await initPromise;
 }
 
-function renderGrid(char) {
+function renderGrid(cellTexts) {
     if (!state) {
         throw new Error("Babylon Lite Slug renderer is not initialized");
     }
 
-    setGridCharacter(char);
+    validateGridTexts(cellTexts);
+    const { fontSize, lite, textColor, textData } = state;
+    lite.updateDefaultTextData(textData, cellTexts.join("\n"), textColor);
+    const run = textData.runs[0];
+    positionDynamicGridRun(run, fontSize);
+    lite.updateTextData(textData, {
+        update: "replaceRun",
+        previous: run,
+        run,
+    });
     state.layer.scale = 1;
     state.lite.renderFrame(state.engine, 0);
 }
@@ -357,34 +358,10 @@ function prepareDynamicGrid() {
         update: "reset",
         runs: [baseRun],
     });
-    state.currentCharacter = ZOOM_CHARACTER;
     state.representation = "dynamic";
     state.localizedFrameScheduled = false;
     layer.scale = 1;
     lite.renderFrame(state.engine, 0);
-}
-
-function setGridCharacter(char) {
-    if (state.representation !== "dynamic") {
-        throw new Error("Babylon Lite Slug dynamic grid was not prepared");
-    }
-    if (state.currentCharacter === char) {
-        return;
-    }
-
-    const { baseRun, cells, characterTemplates, lite, textData } = state;
-    const template = characterTemplates.get(char);
-    if (!template) {
-        throw new Error(`Babylon Lite Slug renderer does not support character: ${char}`);
-    }
-
-    const nextRun = createRunForCharacter(baseRun, cells, template);
-    lite.updateTextData(textData, {
-        update: "replaceRun",
-        previous: textData.runs[0],
-        run: nextRun,
-    });
-    state.currentCharacter = char;
 }
 
 function prepareLocalizedGrid() {

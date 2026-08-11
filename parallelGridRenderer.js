@@ -15,10 +15,10 @@ function init(canvas) {
     }
 }
 
-async function renderGrid(char) {
+async function renderGrid(cellTexts) {
     for(let i = 0; i < numWorkers; i++) {
         const rows = 28 / numWorkers;
-        workers[i].postMessage({ char, x: 0, y: i * rows, rows });
+        workers[i].postMessage({ cellTexts, x: 0, y: i * rows, rows });
     }
 
     // handle message from worker

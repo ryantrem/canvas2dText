@@ -42,7 +42,7 @@ function init(canvas, options = {}) {
     });
 }
 
-function renderGrid(char) {
+function renderGrid(cellTexts) {
     clearCanvas(gl);
 
     const positions = [];
@@ -50,7 +50,7 @@ function renderGrid(char) {
 
     for (let i = 0; i < COLUMNS; i++) {
         for (let j = 0; j < ROWS; j++) {
-            cells.push(`${char}: ${i}_${ROWS - 1 - j}`);
+            cells.push(cellTexts[i * ROWS + (ROWS - 1 - j)]);
             positions.push([i * COLUMN_WIDTH, j * ROW_HEIGHT]);
         }
     }

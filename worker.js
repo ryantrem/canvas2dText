@@ -1,5 +1,6 @@
 const numWorkers = self.name.split('/')[1];
 const currentWorker = Number.parseInt(self.name.substring(self.name.indexOf('-')+1, self.name.indexOf('/'))); 
+const gridRows = 28;
 const canvas = new OffscreenCanvas(2400, 560 / numWorkers);
 const ctx = canvas.getContext('2d');
 const fontReady = new FontFace("OpenSans", "url('./OpenSans-Regular.ttf')")
@@ -11,7 +12,7 @@ console.log(self.name, currentWorker, numWorkers);
 
 // handle message - render part of the grid
 onmessage = async (e) => {
-    const { char, x, y, rows } = e.data;
+    const { cellTexts, x, y, rows } = e.data;
 
     try {
         await fontReady;
@@ -22,7 +23,7 @@ onmessage = async (e) => {
 
         for(let i = y; i < rows+y; i++) {
             for (let j = 0; j < 30; j++) {
-                ctx.fillText(`${char}: ${x+j}_${y+i}`, (x+j) * 80, (i-y) * 20 + 12);
+                ctx.fillText(cellTexts[(x + j) * gridRows + i], (x+j) * 80, (i-y) * 20 + 12);
             }
         }
 

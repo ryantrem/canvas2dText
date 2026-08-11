@@ -26,6 +26,8 @@ const WARMUP_ITERATIONS = 10;
 const ZOOM_RENDERERS = new Set(["webgl", "babylonLite"]);
 const LOCALIZED_RENDERERS = new Set(["webgl", "babylonLite"]);
 const LOCALIZED_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const DYNAMIC_TEXT_ALPHABET = LOCALIZED_CHARACTERS;
+const DYNAMIC_TEXT_LENGTH = 6;
 const COLUMNS = 30;
 const ROWS = 28;
 const CELL_COUNT = COLUMNS * ROWS;
@@ -53,9 +55,10 @@ const SCENARIO_INFO = {
     },
     dynamic: {
         title: "Dynamic text update",
-        body: `Rewrites the content of all ${CELL_COUNT} cells and redraws the whole grid each iteration.
-            Every renderer is free to batch, so this measures raw whole-grid throughput: the cost of
-            turning ${CELL_COUNT} changed cells into a single frame.`,
+        body: `Replaces all ${CELL_COUNT} cells with unique deterministic six-character strings and
+            redraws the whole grid each iteration. The workload is generated outside the timers and
+            shared by both renderers, so the result includes each renderer's shaping, update and CPU
+            recording or submission work for identical text. GPU completion is not included.`,
     },
     [LOCALIZED_SCENARIO]: {
         title: "Localized cell updates",
@@ -142,13 +145,15 @@ const RENDERER_INFO = {
         scenarios: {
             dynamic: {
                 points: [
-                    `Text is shaped once into glyph runs; the grid is a single GlyphRun that is replaced
-                        per iteration and drawn from a pre-recorded render bundle.`,
-                    `The Slug shader evaluates glyph outlines directly, so there is no atlas and no
-                        rasterization step at all.`,
+                    `Every iteration passes all ${CELL_COUNT} strings through updateDefaultTextData, so
+                        TextShaper layout and shaping are inside the measured time. The adapter then
+                        repositions the shaped lines into grid cells and repacks the run.`,
+                    `Glyph curves, GPU textures, the pipeline and the fixed-layout render bundle remain
+                        cached. One instanced draw submits the shaped glyphs after the CPU update.`,
                 ],
-                compare: `Faster, roughly 2x. fillText pays per cell, while Lite pays one run rebuild plus
-                    one GPU submission.`,
+                compare: `Usually slower for these arbitrary strings: JavaScript shaping plus two packing
+                    passes outweigh Lite's cheaper batched submission. The comparison now includes the
+                    text-update work that the former prefix-template path performed before timing.`,
             },
             [ZOOM_SCENARIO]: {
                 points: [
@@ -231,10 +236,31 @@ function updateInfoPanel() {
 // Add your JavaScript code here
 console.log("JavaScript file is linked successfully.");
 
-// Helper function to get a random character
-function getRandomCharacter() {
-    const characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    return characters[Math.floor(Math.random() * characters.length)];
+function mixDynamicTextId(value) {
+    value ^= value >>> 16;
+    value = Math.imul(value, 0x7feb352d);
+    value ^= value >>> 15;
+    value = Math.imul(value, 0x846ca68b);
+    return (value ^ (value >>> 16)) >>> 0;
+}
+
+function encodeDynamicText(value) {
+    let remaining = mixDynamicTextId(value);
+    let text = "";
+    for (let i = 0; i < DYNAMIC_TEXT_LENGTH; i++) {
+        text = DYNAMIC_TEXT_ALPHABET[remaining % DYNAMIC_TEXT_ALPHABET.length] + text;
+        remaining = Math.floor(remaining / DYNAMIC_TEXT_ALPHABET.length);
+    }
+    return text;
+}
+
+function createDynamicGridWorkload(sequence) {
+    const texts = new Array(CELL_COUNT);
+    const firstId = sequence * CELL_COUNT;
+    for (let index = 0; index < CELL_COUNT; index++) {
+        texts[index] = encodeDynamicText((firstId + index) >>> 0);
+    }
+    return texts;
 }
 
 // Render text
@@ -257,50 +283,48 @@ function getTargetCanvas(rendererName, fresh = false) {
     return canvas;
 }
 
-function renderGridWithPutImage() {
-    const char = getRandomCharacter();
+function renderGridWithPutImage(cellTexts) {
+    let index = 0;
     for (let i = 0; i < 30; i++) {
         for (let j = 0; j < 28; j++) {
-            putImageGlyphRenderer.render(`${char}: ${i}_${j}`, i * 80, j * 20);
+            putImageGlyphRenderer.render(cellTexts[index++], i * 80, j * 20);
         }
     }
 }
 
-function renderGridWithDrawImage() {
-    const char = getRandomCharacter();
+function renderGridWithDrawImage(cellTexts) {
+    let index = 0;
     for (let i = 0; i < 30; i++) {
         for (let j = 0; j < 28; j++) {
-            drawImageGlyphRenderer.render(`${char}: ${i}_${j}`, i * 80, j * 20);
+            drawImageGlyphRenderer.render(cellTexts[index++], i * 80, j * 20);
         }
     }
 }
 
-function renderGridWithAtlasDrawImage() {
-    const char = getRandomCharacter();
+function renderGridWithAtlasDrawImage(cellTexts) {
+    let index = 0;
     for (let i = 0; i < 30; i++) {
         for (let j = 0; j < 28; j++) {
-            atlasDrawImageGlyphRenderer.render(`${char}: ${i}_${j}`, i * 80, j * 20);
+            atlasDrawImageGlyphRenderer.render(cellTexts[index++], i * 80, j * 20);
         }
     }
 }
 
-function renderGridWithOpenType() {
-    const char = getRandomCharacter();
+function renderGridWithOpenType(cellTexts) {
+    let index = 0;
     for (let i = 0; i < 30; i++) {
         for (let j = 0; j < 28; j++) {
-            openTypeGlyphRenderer.render(`${char}: ${i}_${j}`, i * 80, j * 20);
+            openTypeGlyphRenderer.render(cellTexts[index++], i * 80, j * 20);
         }
     }
 }
 
-async function renderGridInParallel() {
-    const char = getRandomCharacter();
-    await parallelGridRenderer.renderGrid(char);
+async function renderGridInParallel(cellTexts) {
+    await parallelGridRenderer.renderGrid(cellTexts);
 }
 
-async function renderGridWithWebGL() {
-    const char = getRandomCharacter();
-    webglGridRenderer.renderGrid(char);
+async function renderGridWithWebGL(cellTexts) {
+    webglGridRenderer.renderGrid(cellTexts);
 }
 
 function renderZoomGridWithWebGL(fontSize) {
@@ -311,14 +335,12 @@ function updateLocalizedCellWithWebGL(index, varyLength) {
     webglGridRenderer.updateLocalizedCell(index, varyLength);
 }
 
-async function renderGridWithBabylon() {
-    const char = getRandomCharacter();
-    babylonGridRenderer.renderGrid(char);
+async function renderGridWithBabylon(cellTexts) {
+    babylonGridRenderer.renderGrid(cellTexts);
 }
 
-async function renderGridWithBabylonLite() {
-    const char = getRandomCharacter();
-    babylonLiteGridRenderer.renderGrid(char);
+async function renderGridWithBabylonLite(cellTexts) {
+    babylonLiteGridRenderer.renderGrid(cellTexts);
 }
 
 function renderZoomGridWithBabylonLite(fontSize) {
@@ -343,13 +365,13 @@ function clearFillTextRenderer() {
     clearCanvas(fillTextCtx.canvas);
 }
 
-function renderGridWithFillText() {
+function renderGridWithFillText(cellTexts) {
     fillTextCtx.font = FILL_TEXT_FONT;
     fillTextCtx.fillStyle = "black";
-    const char = getRandomCharacter();
+    let index = 0;
     for (let i = 0; i < 30; i++) {
         for (let j = 0; j < 28; j++) {
-            fillTextCtx.fillText(`${char}: ${i}_${j}`, i * 80, j * 20 + 12);
+            fillTextCtx.fillText(cellTexts[index++], i * 80, j * 20 + 12);
         }
     }
 }
@@ -459,8 +481,8 @@ function clearCanvas(canvas) {
 
 async function measureRenderTime(clearFunction, renderFunction, stepValue) {
     await yieldToNextFrame();
-    clearFunction();
     const startRender = performance.now();
+    clearFunction();
     await renderFunction(stepValue);
     const endRender = performance.now();
 
@@ -715,13 +737,24 @@ async function renderTests(iterations, { preview = false } = {}) {
             : () => sweepLocalizedCells(renderFunction, varyCellLength)
         : renderFunction;
     const fillTextClearFunction = isLocalizedScenario ? () => {} : clearFillTextRenderer;
-    const getStepValue = (iteration) => {
-        if (!isZoomScenario) {
+    const warmupIterations = preview ? 0 : WARMUP_ITERATIONS;
+    const dynamicWorkloads = !isZoomScenario && !isLocalizedScenario
+        ? Array.from(
+            { length: warmupIterations + iterations },
+            (_, sequence) => createDynamicGridWorkload(sequence),
+        )
+        : undefined;
+    const getStepValue = (iteration, warmup = false) => {
+        if (isZoomScenario) {
+            return preview || warmup
+                ? baseFontSize
+                : getZoomFontSize(iteration, iterations, baseFontSize, maxZoom);
+        }
+        if (isLocalizedScenario) {
             return undefined;
         }
-        return preview
-            ? baseFontSize
-            : getZoomFontSize(iteration, iterations, baseFontSize, maxZoom);
+        const workloadIndex = warmup ? iteration : warmupIterations + iteration;
+        return dynamicWorkloads[workloadIndex];
     };
 
     if (isLocalizedScenario) {
@@ -729,7 +762,6 @@ async function renderTests(iterations, { preview = false } = {}) {
     }
 
     // warmup iterations
-    const warmupIterations = preview ? 0 : WARMUP_ITERATIONS;
     if (warmupIterations > 0) {
         updateAverageTimesText("Warmup", "Warmup");
     }
@@ -738,8 +770,9 @@ async function renderTests(iterations, { preview = false } = {}) {
             updateAverageTimesText("Aborted", "Aborted");
             return;
         }
-        await measureRenderTime(fillTextClearFunction, fillTextRenderFunction, baseFontSize);
-        await measureRenderTime(clearFunction, glyphRenderFunction, baseFontSize);
+        const stepValue = getStepValue(i, true);
+        await measureRenderTime(fillTextClearFunction, fillTextRenderFunction, stepValue);
+        await measureRenderTime(clearFunction, glyphRenderFunction, stepValue);
     }
     if (isLocalizedScenario && warmupIterations > 0) {
         if (selectedTest === "webgl") {
