@@ -5,9 +5,9 @@ The custom renderers are very simplistic and only renders some mono-space chars
 
 The test renders on on 2 `canvas` elements a grid of 30x28 cells with different text in each cell. The resulting average timing is tracked and displayed.
 
-We can see from the test page that `fillText` is much more performant than any other options when using `canvas2d`.
-It is unclear if there is a more optimize way to improve rendering of the grid on `canvas2d`.
-The WebGL renderer is the much faster.
+Results depend on the update pattern. Canvas2D remains strong for isolated edits,
+while the retained GPU renderers benefit from full-block batching, incremental
+run updates, and resolution-independent zoom.
 
 The UI enables selecting different glyph rendering methods:
 - using `putImageData` - precache glyphs as `ImageData` and draw them on the canvas using `putImageData` API
@@ -20,7 +20,7 @@ The UI enables selecting different glyph rendering methods:
 
 The renderers use OpenSans Regular at 10px where supported. The Babylon.js MSDF renderer uses Roboto at 10px because its font texture and metrics are pre-baked.
 
-The **Dynamic text update** scenario gives every cell a unique deterministic six-character alphanumeric string on every iteration. The driver creates one workload outside the timed regions and passes the same 840 strings to `fillText` and the selected renderer, avoiding both accidental cache-friendly repetition and different random input on the two sides. Babylon Lite uses its normal `updateDefaultTextData` path inside the timer, then repositions and repacks the shaped lines for the grid, so its shaping, update, and CPU submission work are all included. Glyph curves and GPU resources stay warm just as browser font and glyph caches do. **High-quality zoom** keeps the 30x28 grid content fixed and measures increasing effective pixel sizes from **Base px** through **Max zoom**. It compares the Canvas2D `fillText` baseline with gl-text (a correctly sized bitmap atlas per zoom step) and Babylon Lite Slug (the same shaped curve data under a `TextLayer.scale` transform). Automatic previews render at Base px; Run performs the configured sweep.
+The **Dynamic text update** scenario gives every cell a unique deterministic six-character alphanumeric string on every iteration. The driver creates one workload outside the timed regions and passes the same 840 strings to `fillText` and the selected renderer, avoiding both accidental cache-friendly repetition and different random input on the two sides. The local Babylon Lite bundle shapes the 840 eligible ASCII cells in one TextShaper buffer, preserving ligatures, kerning, advances, and offsets. It emits final grid positions directly and keeps one instance slot per input character; ligatures leave transparent slack slots, so the fixed-length run can be overwritten in place. Unsupported text falls back to Lite's normal per-line `updateDefaultTextData` path. Both paths keep shaping, update, and CPU submission inside the timer. Glyph curves and GPU resources stay warm just as browser font and glyph caches do. **High-quality zoom** keeps the 30x28 grid content fixed and measures increasing effective pixel sizes from **Base px** through **Max zoom**. It compares the Canvas2D `fillText` baseline with gl-text (a correctly sized bitmap atlas per zoom step) and Babylon Lite Slug (the same shaped curve data under a `TextLayer.scale` transform). Automatic previews render at Base px; Run performs the configured sweep.
 
 **Localized cell updates** performs a complete left-to-right, top-to-bottom grid sweep per iteration, changing one character in every cell. The driver hands the renderer one cell update at a time so it controls update timing and never asks for a draw; the GPU renderers coalesce their own draw onto the microtask queue, so a burst of updates collapses into a single frame the way an application batches edits, and the timing reflects text update cost rather than one GPU submission per update. `fillText` clears and redraws only the changed cell rectangle. gl-text retains one grid and draw path but repacks and re-uploads all 840 flattened cells for the coalesced draw. Babylon Lite retains one `TextData`, layer, renderer, storage, instance buffer, curve set, and draw group while representing the 840 independently editable cells as 840 `GlyphRun`s and replacing only changed runs. Because `replaceRun` only rejects duplicate references when `previous !== run`, a cell update mutates the glyphs of the run `TextData` already holds and passes that same reference back, so no run or glyph objects are allocated per update.
 
@@ -42,18 +42,18 @@ The page needs to be served over HTTP rather than opened from disk, and `serve.j
 
 ## Bundle cost
 
-The CDN and `vendor/` builds are Babylon Lite's prebundled `dist/index.js`, which carries the whole engine and is therefore useless for judging what text rendering costs to ship. `npm run build` answers that instead: rollup consumes the npm package's unbundled ESM (`lib/`), tree-shakes it against the nine exports `babylonLiteBundleEntry.js` names, minifies with terser, and splits the result into two chunks. `dist/bundle.js` is a re-export facade with no app code in it, so the chunk sizes are attributable entirely to Babylon Lite.
+The CDN and `vendor/` builds are Babylon Lite's prebundled `dist/index.js`, which carries the whole engine and is therefore useless for judging what text rendering costs to ship. `npm run build` answers that instead: rollup consumes the npm package's unbundled ESM (`lib/`), tree-shakes it against the exports `babylonLiteBundleEntry.js` names, applies Terser name mangling without compression, and splits the result into two chunks. Compression was intentionally disabled after a controlled build matrix found that it made the hot shaping path 20-45% slower while saving only about 1.5 KiB Brotli. `dist/bundle.js` is a re-export facade with no app code in it, so the chunk sizes are attributable entirely to Babylon Lite and the grid-text extension.
 
 | chunk | raw | gzip | brotli |
 | --- | --- | --- | --- |
-| `shape-builder.js` — vendored `text-shaper` | 674.0 KiB | 136.9 KiB | 112.1 KiB |
-| `babylon-lite.js` — Lite's own engine and text code | 29.8 KiB | 10.9 KiB | 9.7 KiB |
-| `bundle.js` — entry facade | 253 B | 166 B | 141 B |
+| `shape-builder.js` — vendored `text-shaper` | 686.5 KiB | 138.7 KiB | 113.3 KiB |
+| `babylon-lite.js` — Lite and the grid fast path | 33.4 KiB | 11.8 KiB | 10.4 KiB |
+| `bundle.js` — entry facade | 282 B | 178 B | 150 B |
 | *(for reference)* prebundled `dist/index.js` that `?lite=cdn` loads | 4.44 MiB | | |
 
-The split is the interesting part. Babylon Lite's own contribution is about 30 KiB, while **96% of the bundle is `text-shaper`**, the third-party glyph shaping and outline library vendored into the package. Tree-shaking still pays off — 4.44 MiB down to 704 KiB — but the floor is set by the shaper, not by Lite. Babylon Lite is structured with that in mind: `glyph-extraction` is a separate module specifically so an application that shapes text elsewhere, or ships pre-extracted outlines, can keep `text-shaper` out of its bundle entirely and pay closer to the 30 KiB figure.
+The split is the interesting part. Lite and the grid extension contribute about 34 KiB, while **95% of the bundle is `text-shaper`**, the third-party glyph shaping and outline library vendored into the package. Tree-shaking still pays off, but the floor is set by the shaper, not by Lite. Babylon Lite is structured with that in mind: `glyph-extraction` is a separate module specifically so an application that shapes text elsewhere, or ships pre-extracted outlines, can keep `text-shaper` out of its bundle entirely and pay closer to the engine-only figure.
 
-Load the page with `?lite=bundle` to run the benchmark against this build. It renders identically to the CDN build and measures the same across all five scenarios, so it is a drop-in substitute rather than a reduced-functionality one. `dist/` and `node_modules/` are gitignored, so `?lite=bundle` is a local mode and the published page stays on the CDN build.
+Load the page with `?lite=bundle` to run the benchmark against this build. The ASCII grid fast path is intentionally local because it uses internals from the pinned Lite version; CDN and arbitrary builds without `updateAsciiGridTextData` automatically use the public general-layout API. `dist/` and `node_modules/` are gitignored, so `?lite=bundle` is a local mode and the published page stays on the CDN build.
 
 Try the POC here:
 

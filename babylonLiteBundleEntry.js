@@ -21,3 +21,5 @@ export {
     updateDefaultTextData,
     updateTextData,
 } from "@babylonjs/lite";
+
+export { updateAsciiGridTextData } from "./babylonLiteAsciiGridText.js";

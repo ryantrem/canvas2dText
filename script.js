@@ -5,7 +5,7 @@ import openTypeGlyphRenderer from './openTypeGlyphRenderer.js';
 import parallelGridRenderer from './parallelGridRenderer.js';
 import webglGridRenderer from './webglGridRenderer.js';
 import babylonGridRenderer from './babylonGridRenderer.js';
-import babylonLiteGridRenderer from './babylonLiteGridRenderer.js';
+import babylonLiteGridRenderer from './babylonLiteGridRenderer.js?v=3';
 
 const DEFAULT_FONT_SIZE = 10;
 const FILL_TEXT_FONT = `${DEFAULT_FONT_SIZE}px OpenSans, monospace`;
@@ -145,15 +145,16 @@ const RENDERER_INFO = {
         scenarios: {
             dynamic: {
                 points: [
-                    `Every iteration passes all ${CELL_COUNT} strings through updateDefaultTextData, so
-                        TextShaper layout and shaping are inside the measured time. The adapter then
-                        repositions the shaped lines into grid cells and repacks the run.`,
-                    `Glyph curves, GPU textures, the pipeline and the fixed-layout render bundle remain
-                        cached. One instanced draw submits the shaped glyphs after the CPU update.`,
+                    `The local bundle batches eligible left-to-right ASCII cells into one TextShaper
+                        buffer. Ligatures and kerning are still shaped, but final grid positions are
+                        emitted directly and packed once. Other text uses Lite's normal layout path.`,
+                    `One instance slot is retained per input character. Ligatures leave transparent
+                        slack slots, so this fixed-length workload updates in place while curves, GPU
+                        textures, the pipeline and render bundle remain cached.`,
                 ],
-                compare: `Usually slower for these arbitrary strings: JavaScript shaping plus two packing
-                    passes outweigh Lite's cheaper batched submission. The comparison now includes the
-                    text-update work that the former prefix-template path performed before timing.`,
+                compare: `Faster for this Latin/numeric block workload while still including shaping.
+                    This does not establish an arbitrary-text win: mixed scripts, bidi text, wrapping
+                    and unsupported spacing fall back to the slower general layout path.`,
             },
             [ZOOM_SCENARIO]: {
                 points: [

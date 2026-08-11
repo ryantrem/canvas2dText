@@ -165,15 +165,16 @@ function createGridTemplate(lite, textData, fontSize) {
     return { baseRun: gridRun, cells };
 }
 
-function positionDynamicGridRun(run, fontSize) {
-    const lines = groupGlyphsByLine(run, fontSize, CELL_COUNT);
-    for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+function positionDynamicGridGlyphs(glyphs, fontSize) {
+    for (const glyph of glyphs) {
+        const lineIndex = Math.round(-glyph.y / fontSize);
+        if (lineIndex < 0 || lineIndex >= CELL_COUNT) {
+            throw new Error(`Babylon Lite returned an unexpected line index: ${lineIndex}`);
+        }
         const column = Math.floor(lineIndex / ROWS);
         const row = lineIndex % ROWS;
-        for (const glyph of lines[lineIndex]) {
-            glyph.x += column * COLUMN_WIDTH;
-            glyph.y = -(row * ROW_HEIGHT + TEXT_BASELINE);
-        }
+        glyph.x += column * COLUMN_WIDTH;
+        glyph.y = -(row * ROW_HEIGHT + TEXT_BASELINE);
     }
 }
 
@@ -315,6 +316,12 @@ async function initialize(canvas, fontUrl, fontSize, color, options) {
         digitAdvance: measureDigitAdvance(baseRun, cells),
         suffixGlyphId: characterTemplates.get(LENGTH_SUFFIX).characterGlyphId,
         localizedFrameScheduled: false,
+        dynamicGrid: {
+            baseline: TEXT_BASELINE,
+            columnWidth: COLUMN_WIDTH,
+            rowCount: ROWS,
+            rowHeight: ROW_HEIGHT,
+        },
         representation: "dynamic",
     };
 }
@@ -335,10 +342,16 @@ function renderGrid(cellTexts) {
     }
 
     validateGridTexts(cellTexts);
-    const { fontSize, lite, textColor, textData } = state;
+    const { dynamicGrid, fontSize, lite, textColor, textData } = state;
+    if (lite.updateAsciiGridTextData?.(textData, cellTexts, textColor, dynamicGrid)) {
+        state.layer.scale = 1;
+        state.lite.renderFrame(state.engine, 0);
+        return;
+    }
+
     lite.updateDefaultTextData(textData, cellTexts.join("\n"), textColor);
     const run = textData.runs[0];
-    positionDynamicGridRun(run, fontSize);
+    positionDynamicGridGlyphs(run.glyphs, fontSize);
     lite.updateTextData(textData, {
         update: "replaceRun",
         previous: run,

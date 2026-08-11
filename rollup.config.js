@@ -5,7 +5,7 @@ import terser from "@rollup/plugin-terser";
 
 const BABYLON_LITE_CHUNK = "babylon-lite";
 const SHAPE_BUILDER_CHUNK = "shape-builder";
-const OUTPUT_DIR = "dist";
+const OUTPUT_DIR = process.env.OUTPUT_DIR || "dist";
 
 // Rollup does not clear its output directory, so a chunk that a previous build emitted
 // under a name this one no longer uses would linger and be counted as bundle cost.
@@ -76,6 +76,9 @@ export default {
         // native paths, so normalize before matching or this never fires on Windows.
         manualChunks(id) {
             const path = id.replace(/\\/g, "/");
+            if (path.endsWith("/babylonLiteAsciiGridText.js")) {
+                return BABYLON_LITE_CHUNK;
+            }
             if (!path.includes("node_modules/@babylonjs/lite/")) {
                 return undefined;
             }
@@ -96,17 +99,7 @@ export default {
         cleanOutputDir(),
         nodeResolve({ browser: true }),
         terser({
-            ecma: 2020,
-            module: true,
-            compress: {
-                passes: 3,
-                unsafe_arrows: true,
-                unsafe_methods: true,
-                booleans_as_integers: true,
-                drop_console: true,
-                drop_debugger: true,
-                pure_getters: true,
-            },
+            compress: false,
             mangle: { toplevel: true },
             format: { comments: false },
         }),
