@@ -46,12 +46,12 @@ The CDN and `vendor/` builds are Babylon Lite's prebundled `dist/index.js`, whic
 
 | chunk | raw | gzip | brotli |
 | --- | --- | --- | --- |
-| `shape-builder.js` — vendored `text-shaper` | 674.0 KiB | 136.9 KiB | 112.1 KiB |
-| `babylon-lite.js` — Lite's own engine and text code | 29.8 KiB | 10.9 KiB | 9.7 KiB |
-| `bundle.js` — entry facade | 253 B | 166 B | 141 B |
-| *(for reference)* prebundled `dist/index.js` that `?lite=cdn` loads | 4.44 MiB | | |
+| `shape-builder.js` — vendored `text-shaper` | 675.8 KiB | 137.6 KiB | 112.7 KiB |
+| `babylon-lite.js` — Lite's own engine and text code | 33.6 KiB | 12.3 KiB | 11.0 KiB |
+| `bundle.js` — entry facade | 311 B | 185 B | 145 B |
+| *(for reference)* prebundled `dist/index.js` that `?lite=cdn` loads | 5.10 MiB | | |
 
-The split is the interesting part. Babylon Lite's own contribution is about 30 KiB, while **96% of the bundle is `text-shaper`**, the third-party glyph shaping and outline library vendored into the package. Tree-shaking still pays off — 4.44 MiB down to 704 KiB — but the floor is set by the shaper, not by Lite. Babylon Lite is structured with that in mind: `glyph-extraction` is a separate module specifically so an application that shapes text elsewhere, or ships pre-extracted outlines, can keep `text-shaper` out of its bundle entirely and pay closer to the 30 KiB figure.
+The split is the interesting part. Babylon Lite's own contribution is about 34 KiB, while **95% of the bundle is `text-shaper`**, the third-party glyph shaping and outline library vendored into the package. Tree-shaking still pays off — 5.10 MiB down to 710 KiB — but the floor is set by the shaper, not by Lite. Babylon Lite is structured with that in mind: `glyph-extraction` is a separate module specifically so an application that shapes text elsewhere, or ships pre-extracted outlines, can keep `text-shaper` out of its bundle entirely and pay closer to the 34 KiB figure.
 
 Load the page with `?lite=bundle` to run the benchmark against this build. It renders identically to the CDN build and measures the same across all five scenarios, so it is a drop-in substitute rather than a reduced-functionality one. `dist/` and `node_modules/` are gitignored, so `?lite=bundle` is a local mode and the published page stays on the CDN build.
 

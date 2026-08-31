@@ -9,7 +9,7 @@
         "start": "node server.js"
     },
     "dependencies": {
-        "@babylonjs/lite": "1.11.0"
+        "@babylonjs/lite": "1.26.0"
     },
     "devDependencies": {
         "@rollup/plugin-node-resolve": "^16.0.0",

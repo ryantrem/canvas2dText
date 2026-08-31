@@ -6,7 +6,7 @@
 import { trackNextWebGpuDevice } from "./gpuMemoryTracker.js";
 import { buildCellMap, COLUMNS, ROWS, COLUMN_WIDTH, ROW_HEIGHT } from "./canvasGrid.js";
 
-const BABYLON_LITE_CDN_URL = "https://cdn.jsdelivr.net/npm/@babylonjs/lite@1.11.0/dist/index.js";
+const BABYLON_LITE_CDN_URL = "https://cdn.jsdelivr.net/npm/@babylonjs/lite@1.26.0/dist/index.js";
 // A local Babylon Lite build can be dropped in vendor/babylon-lite/ and selected with
 // ?lite=local, which keeps the published page on the CDN build while allowing engine
 // changes to be benchmarked against it. ?lite=<url> loads an arbitrary build.
