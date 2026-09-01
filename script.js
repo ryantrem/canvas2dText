@@ -6,6 +6,12 @@ import parallelGridRenderer from './parallelGridRenderer.js';
 import webglGridRenderer from './webglGridRenderer.js';
 import babylonGridRenderer from './babylonGridRenderer.js';
 import babylonLiteGridRenderer from './babylonLiteGridRenderer.js';
+import liteFillTextRenderer from './liteFillTextRenderer.js';
+
+// Debug hook: lets the benchmark harness read the facade's shaping/diff counters so the
+// abstraction tax can be split into shaping cost vs diff cost.
+window.__liteFillTextStats = () => liteFillTextRenderer.getStats();
+window.__liteFillTextResetStats = () => liteFillTextRenderer.resetStats();
 import { applyGridTemplate, computeTiles, createTileCanvases } from './canvasGrid.js';
 
 const DEFAULT_FONT_SIZE = 10;
@@ -25,12 +31,12 @@ const DYNAMIC_SCENARIO = "dynamic";
 // Splitting the grid across several canvases only changes what a whole-grid redraw
 // costs, so it is offered for the dynamic scenario and for the renderers that can
 // actually spread work across canvases.
-const TILED_RENDERERS = new Set(["webgl", "babylonLite"]);
+const TILED_RENDERERS = new Set(["webgl", "babylonLite", "liteFillText"]);
 const LENGTH_SUFFIX = "0";
 const ZOOM_CHARACTER = "A";
 const WARMUP_ITERATIONS = 10;
 const ZOOM_RENDERERS = new Set(["webgl", "babylonLite"]);
-const LOCALIZED_RENDERERS = new Set(["webgl", "babylonLite"]);
+const LOCALIZED_RENDERERS = new Set(["webgl", "babylonLite", "liteFillText"]);
 const LOCALIZED_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 const COLUMNS = 30;
 const ROWS = 28;
@@ -47,6 +53,27 @@ let fillTextTiles = [];
 const localizedFillTextCells = new Array(CELL_COUNT);
 const localizedFillTextExpanded = new Array(CELL_COUNT).fill(false);
 const SINGLE_CELL_INDEX = Math.floor(CELL_COUNT / 2);
+
+// Mirrors resolveCallerMode in liteFillTextRenderer.js. Only "excel" changes the control
+// arm's behaviour; "dirty" and "naive" leave it dirty-aware, which is the friendlier
+// baseline and the one the earlier measurements used.
+const CALLER_MODE = (() => {
+    const requested = new URLSearchParams(globalThis.location?.search ?? "").get("callerMode");
+    return requested === "naive" || requested === "excel" ? requested : "dirty";
+})();
+
+// Excel's render pipeline doc names ctx.font churn as the single biggest canvas cost, and
+// every measurement so far used one font - the most Lite-favorable assumption available.
+// Rotating sizes per cell makes both arms pay whatever font variety actually costs them.
+const FONT_VARIETY = (() => {
+    const requested = new URLSearchParams(globalThis.location?.search ?? "").get("fontVariety");
+    return requested === "size" ? requested : "none";
+})();
+const VARIED_FONT_SIZES = [9, 10, 11, 12];
+
+function cellFontSize(index) {
+    return VARIED_FONT_SIZES[index % VARIED_FONT_SIZES.length];
+}
 
 function isLocalizedScenarioValue(scenario) {
     return scenario === LOCALIZED_SCENARIO
@@ -255,10 +282,17 @@ function getCanvasGridDivisions(scenario, rendererName) {
     return parseInt(document.getElementById("canvasGridSelect").value, 10) || 1;
 }
 
+// liteFillText gets its own canvas-set key even though it is also WebGPU: a canvas cannot
+// be handed a second context, so sharing "webgpu" would give it canvases already bound to
+// babylonLiteGridRenderer's engine.
 function contextTypeFor(rendererName) {
-    return rendererName === "babylonLite"
-        ? "webgpu"
-        : rendererName === "webgl" ? "webgl" : "2d";
+    if (rendererName === "babylonLite") {
+        return "webgpu";
+    }
+    if (rendererName === "liteFillText") {
+        return "webgpuFillText";
+    }
+    return rendererName === "webgl" ? "webgl" : "2d";
 }
 
 // One canvas set per (context type, split), because a canvas cannot be given a second
@@ -364,6 +398,15 @@ function updateLocalizedCellWithBabylonLite(index, varyLength) {
     babylonLiteGridRenderer.updateLocalizedCell(index, varyLength);
 }
 
+function renderGridWithLiteFillText() {
+    const char = getRandomCharacter();
+    liteFillTextRenderer.renderGrid(char);
+}
+
+function updateLocalizedCellWithLiteFillText(index, varyLength) {
+    liteFillTextRenderer.updateLocalizedCell(index, varyLength);
+}
+
 function getFont(fontSize) {
     return `${fontSize}px OpenSans, monospace`;
 }
@@ -420,9 +463,28 @@ function nextLocalizedCharacter(char) {
     return LOCALIZED_CHARACTERS[(LOCALIZED_CHARACTERS.indexOf(char) + 1) % LOCALIZED_CHARACTERS.length];
 }
 
+// Excel does not assign ctx.font blindly - CanvasContextState dirty-checks it first,
+// because the doc names that assignment as the single biggest canvas cost. Modelling the
+// dirty-check keeps the control arm as strong as the real one. Note it cannot help much
+// here: the text pass is row-major while fonts vary by column, so consecutive draws
+// almost always differ. That traversal-vs-layout mismatch is why the mitigation exists
+// and still leaves font churn expensive.
+let lastFillTextFont = null;
+
+function setFillTextFont(font) {
+    if (font === lastFillTextFont) {
+        return;
+    }
+    lastFillTextFont = font;
+    fillTextCtx.font = font;
+}
+
 function drawLocalizedFillTextCell(index) {
     const column = index % COLUMNS;
     const row = Math.floor(index / COLUMNS);
+    if (FONT_VARIETY === "size") {
+        setFillTextFont(getFont(cellFontSize(index)));
+    }
     fillTextCtx.fillText(
         localizedFillTextCells[index],
         column * COLUMN_WIDTH,
@@ -433,6 +495,7 @@ function drawLocalizedFillTextCell(index) {
 function prepareLocalizedFillTextGrid() {
     clearFillTextRenderer();
     fillTextCtx.font = FILL_TEXT_FONT;
+    lastFillTextFont = FILL_TEXT_FONT;
     fillTextCtx.fillStyle = "black";
     localizedFillTextExpanded.fill(false);
     localizedFillTextDirty.fill(false);
@@ -468,6 +531,70 @@ function drawDirtyLocalizedFillTextCells() {
     localizedFillTextDirtyList.length = 0;
 }
 
+// What Excel's differential render actually does, as opposed to what a dirty-aware
+// caller would do. maskDifferentialRenderingAreas builds one clip path from the dirty
+// cell rects, and then Passes 1-4 run over the whole block unchanged; the mask discards
+// the writes outside it. Per-cell skipping exists (isCellAreaDirty) but returns true
+// unless partial-header rendering is enabled, so it does not narrow the loop by default.
+// The result is that a single-cell edit still issues a fillText for all 840 cells.
+//
+// Only the text pass is modelled here, because that is all the benchmark compares. The
+// clearRect over the dirty rects stands in for the background pass, which is what erases
+// the old pixels inside the mask before the text is repainted.
+function drawExcelDiffFillTextCells() {
+    localizedFillTextDrawScheduled = false;
+    if (localizedFillTextDirtyList.length === 0) {
+        return;
+    }
+
+    fillTextCtx.save();
+    fillTextCtx.beginPath();
+    for (const index of localizedFillTextDirtyList) {
+        const column = index % COLUMNS;
+        const row = Math.floor(index / COLUMNS);
+        fillTextCtx.rect(column * COLUMN_WIDTH, row * ROW_HEIGHT, COLUMN_WIDTH, ROW_HEIGHT);
+    }
+    fillTextCtx.clip();
+
+    for (const index of localizedFillTextDirtyList) {
+        localizedFillTextDirty[index] = false;
+        const column = index % COLUMNS;
+        const row = Math.floor(index / COLUMNS);
+        fillTextCtx.clearRect(column * COLUMN_WIDTH, row * ROW_HEIGHT, COLUMN_WIDTH, ROW_HEIGHT);
+    }
+    localizedFillTextDirtyList.length = 0;
+
+    // Pass 2 is row-major and clipped per row at the row Y boundaries so a tall glyph
+    // cannot bleed into the neighbouring row.
+    let index = 0;
+    for (let row = 0; row < ROWS; row++) {
+        fillTextCtx.save();
+        fillTextCtx.beginPath();
+        fillTextCtx.rect(0, row * ROW_HEIGHT, COLUMNS * COLUMN_WIDTH, ROW_HEIGHT);
+        fillTextCtx.clip();
+        for (let column = 0; column < COLUMNS; column++) {
+            drawLocalizedFillTextCell(index);
+            index++;
+        }
+        fillTextCtx.restore();
+        // restore() reverts ctx.font along with the clip, so the tracked value is now
+        // wrong. Excel hits this same interaction: its per-row clipping is save/restore,
+        // which discards the font state its own dirty-check depends on, once per row.
+        lastFillTextFont = null;
+    }
+
+    fillTextCtx.restore();
+    lastFillTextFont = null;
+}
+
+function drainLocalizedFillTextDraw() {
+    if (CALLER_MODE === "excel") {
+        drawExcelDiffFillTextCells();
+    } else {
+        drawDirtyLocalizedFillTextCells();
+    }
+}
+
 function scheduleLocalizedFillTextDraw() {
     if (localizedFillTextDrawScheduled) {
         return;
@@ -475,7 +602,7 @@ function scheduleLocalizedFillTextDraw() {
     localizedFillTextDrawScheduled = true;
     queueMicrotask(() => {
         if (localizedFillTextDrawScheduled) {
-            drawDirtyLocalizedFillTextCells();
+            drainLocalizedFillTextDraw();
         }
     });
 }
@@ -562,6 +689,8 @@ function updateGpuMemoryUsage(selectedTest, trackingEnabled) {
         estimatedBytes = webglGridRenderer.getEstimatedGpuBytes();
     } else if (selectedTest === "babylonLite") {
         estimatedBytes = babylonLiteGridRenderer.getEstimatedGpuBytes();
+    } else if (selectedTest === "liteFillText") {
+        estimatedBytes = liteFillTextRenderer.getEstimatedGpuBytes();
     } else {
         gpuMemoryElem.textContent = "N/A";
         return;
@@ -576,12 +705,15 @@ function getUploadedGpuBytes(selectedTest) {
     if (selectedTest === "babylonLite") {
         return babylonLiteGridRenderer.getUploadedGpuBytes();
     }
+    if (selectedTest === "liteFillText") {
+        return liteFillTextRenderer.getUploadedGpuBytes();
+    }
     return undefined;
 }
 
 function updateGpuUploadUsage(selectedTest, trackingEnabled, averageBytes) {
     const gpuUploadElem = document.getElementById("gpuUploadPerFrame");
-    if (selectedTest !== "webgl" && selectedTest !== "babylonLite") {
+    if (selectedTest !== "webgl" && selectedTest !== "babylonLite" && selectedTest !== "liteFillText") {
         gpuUploadElem.textContent = "N/A";
     } else if (!trackingEnabled) {
         gpuUploadElem.textContent = "Disabled";
@@ -661,6 +793,8 @@ async function renderTests(iterations, { preview = false } = {}) {
         syncRendererDivisions("webgl", divisions, webglGridRenderer);
     } else if (selectedTest === "babylonLite") {
         syncRendererDivisions("webgpu", divisions, babylonLiteGridRenderer);
+    } else if (selectedTest === "liteFillText") {
+        syncRendererDivisions("webgpuFillText", divisions, liteFillTextRenderer);
     }
     const glyphSurfaces = getCanvasSet(
         document.getElementById("glyphSurfaces"),
@@ -680,7 +814,7 @@ async function renderTests(iterations, { preview = false } = {}) {
     updateGpuMemoryUsage(selectedTest, trackGpuMemory);
     updateGpuUploadUsage(selectedTest, trackGpuMemory);
 
-    if (selectedTest !== "babylonLite" && selectedTest !== "webgl") {
+    if (selectedTest !== "babylonLite" && selectedTest !== "webgl" && selectedTest !== "liteFillText") {
         putImageGlyphRenderer.init(canvas, FILL_TEXT_FONT, "black");
         drawImageGlyphRenderer.init(canvas, FILL_TEXT_FONT, "black");
         await atlasDrawImageGlyphRenderer.init(canvas, FILL_TEXT_FONT, "black");
@@ -700,7 +834,9 @@ async function renderTests(iterations, { preview = false } = {}) {
     } else if (isLocalizedScenario) {
         renderFunction = selectedTest === "webgl"
             ? updateLocalizedCellWithWebGL
-            : updateLocalizedCellWithBabylonLite;
+            : selectedTest === "liteFillText"
+                ? updateLocalizedCellWithLiteFillText
+                : updateLocalizedCellWithBabylonLite;
     } else {
         switch(selectedTest) {
             case "putImage":
@@ -726,6 +862,9 @@ async function renderTests(iterations, { preview = false } = {}) {
                 break;
             case "babylonLite":
                 renderFunction = renderGridWithBabylonLite;
+                break;
+            case "liteFillText":
+                renderFunction = renderGridWithLiteFillText;
                 break;
             default:
                 throw new Error("Invalid test selected");
@@ -760,6 +899,20 @@ async function renderTests(iterations, { preview = false } = {}) {
         } else {
             babylonLiteGridRenderer.prepareDynamicGrid();
         }
+    } else if (selectedTest === "liteFillText") {
+        updateAverageTimesText("Loading Babylon Lite", "Loading Babylon Lite");
+        await liteFillTextRenderer.init(
+            glyphSurfaces.canvases,
+            "./OpenSans-Regular.ttf",
+            10,
+            "black",
+            { trackGpuMemory, tiles: glyphSurfaces.tiles },
+        );
+        if (isLocalizedScenario) {
+            liteFillTextRenderer.prepareLocalizedGrid();
+        } else {
+            liteFillTextRenderer.prepareDynamicGrid();
+        }
     }
 
     if (signal.aborted) {
@@ -767,7 +920,7 @@ async function renderTests(iterations, { preview = false } = {}) {
         return;
     }
 
-    const clearFunction = selectedTest === "babylonLite" || selectedTest === "webgl"
+    const clearFunction = selectedTest === "babylonLite" || selectedTest === "webgl" || selectedTest === "liteFillText"
         ? () => {}
         : () => clearCanvas(canvas);
     const fillTextRenderFunction = isZoomScenario
@@ -812,6 +965,8 @@ async function renderTests(iterations, { preview = false } = {}) {
     if (isLocalizedScenario && warmupIterations > 0) {
         if (selectedTest === "webgl") {
             webglGridRenderer.prepareLocalizedGrid();
+        } else if (selectedTest === "liteFillText") {
+            liteFillTextRenderer.prepareLocalizedGrid();
         } else {
             babylonLiteGridRenderer.prepareLocalizedGrid();
         }

@@ -17,6 +17,7 @@ The UI enables selecting different glyph rendering methods:
 - using `webgl` - draw text directly to the target WebGL context using [gl-text](https://github.com/gl-vis/gl-text)
 - using `babylon.js` - draw the text with the [MSDF text renderer](https://doc.babylonjs.com/addons/msdfText/) addon (one instanced draw call for the whole grid) on an offscreen scene and `drawImage` to target canvas
 - using `Babylon Lite` - shape the text with TextShaper and draw the resulting outlines with the WebGPU Slug `TextRenderer`, loaded from the pinned jsDelivr browser bundle
+- using `Lite fillText facade` - the same Babylon Lite renderer, but driven through a Canvas2D-shaped `fillText(text, x, y)` surface instead of a cell-indexed API, to measure what preserving the `fillText` abstraction costs
 
 The renderers use OpenSans Regular at 10px where supported. The Babylon.js MSDF renderer uses Roboto at 10px because its font texture and metrics are pre-baked.
 
@@ -33,6 +34,17 @@ Enable **GPU metrics** before running the WebGL or Babylon Lite renderer to repo
 The panel beside the controls explains what the selected scenario measures, and for the gl-text and Babylon Lite renderers it also summarizes how that renderer behaves in that scenario and how it compares with the `fillText` baseline.
 
 The Babylon Lite renderer loads the published `@babylonjs/lite` bundle from jsDelivr by default. To benchmark an engine change, build the dist in a Babylon Lite checkout with `pnpm --filter babylon-lite build`, copy `packages/babylon-lite/build/dist/index.js` (and its `.map`) to `vendor/babylon-lite/`, then load the page with `?lite=local`. `?lite=cdn` forces the published build and `?lite=<url>` loads an arbitrary one, so the same page can A/B two engine builds. `vendor/` is gitignored, which keeps the published page on the CDN build.
+
+## Lite fillText facade
+
+The **Lite fillText facade** renderer asks a different question from the others. Every other renderer is handed a cell index and can mutate a known glyph template; a real `fillText` call site provides only an opaque string and a pixel position. The facade accepts exactly that, recovers cell identity itself, and drives the same retained Babylon Lite renderer underneath. The gap between it and the `Babylon Lite Slug` arm is the cost of keeping the `fillText` abstraction, which is what decides whether adopting Lite in an application like Excel is an implementation change or a call-site migration. `liteFillTextRenderer.js` documents the design; [FILLTEXT-FACADE-VIABILITY.md](FILLTEXT-FACADE-VIABILITY.md) records what was measured, what it implies, and what remains unknown.
+
+It is a measurement POC, not a drop-in `fillText` replacement: it implements `font`, `beginFrame`, `clearRect`, and `fillText`, and does not implement clipping, `measureText`, rich or vertical text, or per-glyph font fallback.
+
+Two query parameters configure it, and both apply to the `fillText` control arm as well so the two are always compared under the same caller:
+
+- `?callerMode=` selects how the caller behaves when one cell changes. `dirty` (the default) replays only the changed cell, which is what a caller with its own invalidation tracking does. `naive` replays all 840 cells. `excel` models what Excel's differential render actually does: it builds a clip mask from the dirty cells and then runs the text pass over every cell anyway, letting the mask discard the writes, so a one-cell edit still issues 840 `fillText` calls. `excel` is the mode that distinguishes the arms, and it only changes anything in the **Single cell updates** scenario — the sweep scenarios already touch every cell.
+- `?fontVariety=` selects font handling. `none` (the default) uses one font for the whole grid, which is the most Lite-favorable assumption available. `size` rotates the font size per cell, which makes both arms pay whatever font variety costs them; the control arm models Excel's `CanvasContextState` font dirty-check so it is not straw-manned.
 
 ## Running locally
 
